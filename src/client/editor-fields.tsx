@@ -1,14 +1,14 @@
-import { useCallback, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { entryIdIssue, MAX_ID_LENGTH, memberCodeErrors } from '../entry-id.ts'
 import type { LibraryView, RoleUsage, StoredEntry } from './index.tsx'
-import { emptyMember, own, type Form, type GroupForm, type RoleForm } from './editor-state.ts'
+import { emptyMember, own, suggestSlot, type Form, type GroupForm, type RoleForm } from './editor-state.ts'
 import { BANNER, S } from './settings-theme.ts'
 
 export function Action({ action, tone = 'button', children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & {
   action: string
   tone?: 'button' | 'primary' | 'ghost' | 'danger'
 }): React.ReactElement {
-  return <button {...props} type="button" data-action={action} style={{ ...S[tone], ...props.style }}>{children}</button>
+  return <button {...props} type="button" data-action={action} data-tone={tone} style={{ ...S[tone], ...props.style }}>{children}</button>
 }
 
 function Field({ label, name, value, change, multiline, hint, describedBy, ...props }: {
@@ -28,8 +28,9 @@ function Field({ label, name, value, change, multiline, hint, describedBy, ...pr
   const description = [describedBy, hintId].filter(Boolean).join(' ') || undefined
   return <div style={S.field}><label htmlFor={id} style={S.fieldLabel}>{label}</label>
     {multiline
-      ? <textarea id={id} aria-describedby={description} data-field={name} value={value} rows={name === 'assignment' ? 1 : 2} placeholder={props.placeholder}
-          onChange={e => change?.(e.target.value)} style={S.prose} />
+      ? <textarea id={id} aria-describedby={description} data-field={name} value={value}
+          rows={name === 'persona' ? 5 : name === 'instructions' ? 3 : name === 'assignment' ? 1 : 2}
+          placeholder={props.placeholder} onChange={e => change?.(e.target.value)} style={S.prose} />
       : <input {...props} id={id} aria-describedby={description} data-field={name} type={props.min === undefined ? 'text' : 'number'} value={value}
           onChange={e => change?.(e.target.value)} style={S.input} />}
     {hint && <span id={hintId} className="library-field-note" style={S.hint}>{hint}</span>}
@@ -77,51 +78,75 @@ export function memberState(view: LibraryView, form: GroupForm, member: GroupFor
 
 const notes: Record<NonNullable<StoredEntry['routeNote']>, string> = {
   'profile': '使用当前 profile 的独立路由。',
-  'inherit': '当前 profile 已设置为跟随会话。',
-  'foreign-ignored': '共享 Provider 未在此 profile 注册，当前跟随会话。',
-  'profile-missing': '当前 profile 的 Provider 尚未注册，可更换 Provider 或使用会话模型。',
-  'overlay-broken': '当前 profile 的路由无法读取，可重新设置或使用会话模型。',
+  'inherit': '当前 profile 已设为跟随主会话模型（派遣时与主会话一致）。',
+  'foreign-ignored': '共享 Provider 未在此 profile 注册，当前跟随主会话模型。',
+  'profile-missing': '当前 profile 的 Provider 尚未注册，可更换 Provider 或改为跟随主会话模型。',
+  'overlay-broken': '当前 profile 的路由无法读取，可重新设置或设为跟随主会话模型。',
 }
 
-export function RoleFields({ form, isNew, change, view, refs, jump }: {
+export function RoleFields({ form, isNew, change, view, refs, jump, message }: {
   form: RoleForm
   isNew: boolean
   change: (next: Form) => void
   view: LibraryView
   refs: RoleUsage[]
   jump: (ref: RoleUsage) => void
+  message?: string
 }): React.ReactElement {
   const patch = (values: Partial<RoleForm>) => change({ ...form, ...values })
   const route = (field: 'provider' | 'model' | 'reasoningEffort' | 'maxTokens', value: string) => patch({ [field]: value, inherit: false })
   const saved = own(view.entries, form.id)
   const routeReadOnly = !!view.routeWriteProblem
   const hasRoute = [form.provider, form.model, form.reasoningEffort, form.maxTokens].some(value => value.trim())
+  const savedHasRoute = Boolean(saved && [saved.provider, saved.model, saved.reasoningEffort, saved.maxTokens].some(v => v !== undefined && String(v).trim()))
+  const needsPin = form.routeNote === 'overlay-broken' || form.routeNote === 'foreign-ignored'
+  const pendingInherit = form.inherit || (!hasRoute && savedHasRoute)
+  const alreadyInherit = !hasRoute && !savedHasRoute && !needsPin
+  const inheritLabel = pendingInherit ? '保存后跟随主会话模型'
+    : alreadyInherit ? '已跟随主会话模型'
+    : hasRoute ? '改为跟随主会话模型'
+    : '设为跟随主会话模型'
   const clearRoute = (inherit: boolean) => patch({ inherit, provider: '', model: '', reasoningEffort: '', maxTokens: '' })
+  const advancedSummary = [
+    form.subagentProvider.trim() && `传输层 ${form.subagentProvider.trim()}`,
+    form.maxDepth.trim() && `深度 ${form.maxDepth.trim()}`,
+  ].filter(Boolean).join(' · ')
+  const advancedAlert = Boolean(
+    message?.includes('深度上限')
+    || saved?.reason?.startsWith('maxDepth is 0')
+    || saved?.reason?.startsWith('subagent transport provider')
+    || saved?.reason?.startsWith('Transport '),
+  )
+  const [advancedOpen, setAdvancedOpen] = useState(advancedAlert)
+  useEffect(() => { if (advancedAlert) setAdvancedOpen(true) }, [advancedAlert])
   return <>
     {saved?.launchable === false && saved.enabled !== false && !saved.toolFilter && <div style={BANNER.warn}>
       <strong>{availability(saved)}</strong>{saved.reason && <span>{saved.reason}</span>}</div>}
     {isNew && <Field name="id" label="角色 ID" value={form.id} change={id => patch({ id })} placeholder="reviewer" />}
     <Field name="description" label="角色描述" multiline value={form.description} change={description => patch({ description })} />
-    <div><h3>{view.profile || routeReadOnly ? '模型路由' : '共享模型路由'}{view.profile && <span style={S.hint}> · {view.profile}</span>}</h3>
+    <div><h3>{view.profile || routeReadOnly ? '默认模型' : '共享默认模型'}{view.profile && <span style={S.hint}> · {view.profile}</span>}</h3>
       <p style={S.hint}>{view.routeWriteProblem ?? (view.profile
-        ? (form.routeNote ? notes[form.routeNote] : '模型与思考档位只应用于当前 profile。')
-        : '这里编辑角色的共享默认路由。全部留空后保存，共享默认将跟随会话。共享路由变更后，绑定旧默认路由的 profile 需重新设置。')}</p></div>
+        ? (form.routeNote ? notes[form.routeNote] : '模型与思考档位按当前 profile 保存；派遣时也可按需临时切换其他授权模型。')
+        : '这里编辑角色的共享默认模型。全部留空后保存，共享默认将跟随主会话模型。共享路由变更后，绑定旧默认路由的 profile 需重新设置。')}</p></div>
     <div className="library-grid" style={S.grid}>
-      <Field name="provider" label="Provider" value={form.provider} change={v => route('provider', v)} readOnly={routeReadOnly} placeholder="跟随会话" />
-      <Field name="model" label="模型" value={form.model} change={v => route('model', v)} readOnly={routeReadOnly} placeholder="跟随会话" />
+      <Field name="provider" label="Provider" value={form.provider} change={v => route('provider', v)} readOnly={routeReadOnly} placeholder="跟随主会话" />
+      <Field name="model" label="模型" value={form.model} change={v => route('model', v)} readOnly={routeReadOnly} placeholder="跟随主会话" />
       <Field name="reasoningEffort" label="思考档位" value={form.reasoningEffort} change={v => route('reasoningEffort', v)} readOnly={routeReadOnly} placeholder="例如 high" />
       <Field name="maxTokens" label="输出上限" value={form.maxTokens} change={v => route('maxTokens', v)} readOnly={routeReadOnly} min={1} placeholder="tokens" />
     </div>
     {!routeReadOnly && <div>{view.profile
-      ? <Action action="inherit" disabled={form.inherit || form.routeNote === 'inherit' && !hasRoute} onClick={() => clearRoute(true)}>
-        {form.inherit ? '保存后使用会话模型' : '使用会话模型'}</Action>
+      ? <Action action="inherit" disabled={pendingInherit || alreadyInherit} onClick={() => clearRoute(true)}>{inheritLabel}</Action>
       : <Action action="clear-shared-route" disabled={!hasRoute} onClick={() => clearRoute(false)}>清空共享路由</Action>}</div>}
-    <div className="library-grid" style={S.grid}>
-      <Field name="subagentProvider" label="传输层" value={form.subagentProvider} change={subagentProvider => patch({ subagentProvider })} placeholder="spawn（默认）" />
-      <Field name="maxDepth" label="深度上限" value={form.maxDepth} change={maxDepth => patch({ maxDepth })} min={0} placeholder="跟随宿主"
-        hint="留空时跟随宿主。填写后使用宿主与角色上限中较低的值，填 0 禁止派遣。" />
-    </div>
-    <Field name="persona" label="角色人设" multiline value={form.persona} change={persona => patch({ persona })} />
+    <Field name="persona" label="角色人设" multiline value={form.persona} change={persona => patch({ persona })} placeholder="定义这个角色的工作方式、检查视角或边界约束" />
+    <details className="library-advanced" open={advancedOpen} onToggle={e => setAdvancedOpen(e.currentTarget.open)}>
+      <summary><span>高级选项</span><span style={S.hint}>{advancedSummary || '传输层、深度上限'}</span></summary>
+      <div className="library-advanced-body"><div className="library-grid" style={S.grid}>
+        <Field name="subagentProvider" label="传输层" value={form.subagentProvider} change={subagentProvider => patch({ subagentProvider })}
+          placeholder="spawn（默认）" hint="留空使用默认 spawn（独立上下文）；填 fork 可继承父会话历史。" />
+        <Field name="maxDepth" label="深度上限" value={form.maxDepth} change={maxDepth => patch({ maxDepth })} min={0} placeholder="跟随宿主"
+          hint="留空时跟随宿主。填写后使用宿主与角色上限中较低的值，填 0 禁止派遣。" />
+      </div></div>
+    </details>
     {form.filter && <div style={BANNER.warn}><strong>旧工具限制</strong>
       <span>这个角色的工具限制无法在当前宿主执行。解除限制后可按宿主的权限派遣。</span>
       {form.filter.allow && <span>允许：<code>{form.filter.allow.join(', ') || '空列表'}</code></span>}
@@ -269,7 +294,13 @@ export function GroupFields({ form, isNew, change, view, message }: {
           </div>
           <div style={S.field}>
             <label htmlFor={`${slotId}-role`} style={S.fieldLabel}>角色</label>
-            <select id={`${slotId}-role`} style={S.input} data-field="role" value={member.role} onChange={e => patchMember(i, { role: e.target.value })}>
+            <select id={`${slotId}-role`} style={S.input} data-field="role" value={member.role} onChange={e => {
+              const nextRole = e.target.value
+              const autoSlot = !member.slot.trim() && nextRole && own(view.entries, nextRole)
+                ? suggestSlot(nextRole, slots.filter((_, index) => index !== i))
+                : ''
+              patchMember(i, autoSlot ? { role: nextRole, slot: autoSlot } : { role: nextRole })
+            }}>
               <option value="">选择名册中的角色</option>
               {member.role && !role && <option value={member.role}>{member.role} · 角色缺失</option>}
               {Object.entries(view.entries).map(([id, row]) => <option key={id} value={id}>{id}{availability(row) && ' · ' + availability(row)}</option>)}

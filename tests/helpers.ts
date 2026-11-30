@@ -14,10 +14,18 @@ import type { Context } from '@deepseek-ai/cordis'
 import { apply, type Entry } from '../src/index.ts'
 import { kFsPort, type FsPort } from '../src/roster.ts'
 
+interface RoutePeer {
+  principal: { kind: string }
+  signal: AbortSignal
+}
+
+export const ownerPeer: RoutePeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+
 export interface RouteSpec {
   kind: string
   path: string
-  handler: (req: IncomingMessage, res: ServerResponse) => void | Promise<void>
+  auth?: string
+  handler: (req: IncomingMessage, res: ServerResponse, peer?: RoutePeer) => void | Promise<void>
 }
 
 export interface MockWeb {
@@ -57,6 +65,7 @@ export interface SettingsOptions {
   writable?: boolean
   /** Simulate a stored section that fails schema validation at register time. */
   failRegister?: boolean
+  onReadConfig?: () => void
   /**
    * `legacy` (default) = DSH ≤0.1.6 SettingsProvider with register();
    * `forms` = DSH ≥0.1.7 profile-backed SettingsForms (describe/mutate).
@@ -177,7 +186,13 @@ class MockSettingsImpl implements MockSettings {
     }
     this.regNs = registeredNs
     if (registerOptions?.base !== undefined) this.baseValue = registerOptions.base
-    return { get: () => this.effective(), watch: () => {} }
+    return {
+      get: () => {
+        this.opts.onReadConfig?.()
+        return this.effective()
+      },
+      watch: () => {},
+    }
   }
 
   describe(): Array<{ ns: unknown; user: SectionLike | undefined; value: SectionLike; revision: number }> {
@@ -227,6 +242,7 @@ export interface HostOptions extends SettingsOptions {
   rosterDir?: string
   /** Files the in-memory roster directory starts with (`/roster/reader.yaml` → YAML). */
   rosterFiles?: Record<string, string>
+  connection?: { admit?: (req: IncomingMessage) => unknown }
   subagentProviders?: string[]
   inheritingProviders?: string[]
   activationApi?: boolean
@@ -417,6 +433,7 @@ export function makeHost(options: HostOptions = {}): MockHost {
     },
     get: (name: string) => {
       servicesRead.push(name)
+      if (name === 'connection') return options.connection
       if (name === 'commands') return {
         register: (spec: { name: string, handler: (input: unknown) => Promise<{ kind: string, text: string }> }) => command.set(spec.name, spec.handler),
       }
@@ -452,14 +469,16 @@ export interface ReqOptions {
   method?: string
   headers?: Record<string, string | undefined>
   body?: string | Buffer
+  onReadBody?: () => void
 }
 
 export function makeReq(options: ReqOptions = {}): IncomingMessage {
-  const { method = 'GET', headers = {}, body = '' } = options
+  const { method = 'GET', headers = {}, body = '', onReadBody } = options
   const req = { method, headers } as IncomingMessage
   const buffer = Buffer.isBuffer(body) ? body : Buffer.from(body)
   ;(req as unknown as { [Symbol.asyncIterator]: () => AsyncIterator<Buffer> })[Symbol.asyncIterator] =
     async function* (): AsyncGenerator<Buffer> {
+      onReadBody?.()
       if (buffer.length > 0) yield buffer
     }
   return req
@@ -514,16 +533,18 @@ export function postJson(
   })
 }
 
+/** Native tests get the fixture owner by default; null models the old router's two-argument call. */
 export async function dispatch(
   web: MockWeb,
   path: string,
-  reqOptions: ReqOptions = {},
+  { peer = ownerPeer, ...reqOptions }: ReqOptions & { peer?: RoutePeer | null } = {},
 ): Promise<MockRes> {
   const spec = web.routes.get(path)
   if (spec === undefined) throw new Error(`route not mounted: ${path}`)
   const req = makeReq(reqOptions)
   const res = makeRes()
-  await spec.handler(req, res as ServerResponse)
+  if (peer === null) await spec.handler(req, res as ServerResponse)
+  else await spec.handler(req, res as ServerResponse, peer)
   return res
 }
 

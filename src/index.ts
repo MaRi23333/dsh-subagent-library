@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { deleteGroup, loadGroups, lockRoster, parseGroup, roleUsages, writeGroup, type Group } from './groups.ts'
 import { registerLibraryTools, roleUnavailable } from './dispatch.ts'
+import { settingsAccessStatus, type SettingsPeer } from './settings-access.ts'
 // NOTE: `@deepseek-ai/dsh-settings` must NOT be value-imported here. DSH
 // 0.1.7 removed the settingsNamespace() VALUE export (type-only remains), and
 // a value import fails the whole module load → the entire plugin 503s
@@ -799,10 +800,17 @@ export function apply(ctx: Context, config: Config) {
       return { skipped: await deleteRoles(deletedIds), warnings }
     }
 
-    wctx.effect(() => web.register({
-      kind: 'exact',
+    const settingsRoute = {
+      kind: 'exact' as const,
       path: '/subagent-library/api',
-      handler: async (req: IncomingMessage, res: ServerResponse) => {
+      auth: 'required' as const,
+      handler: async (req: IncomingMessage, res: ServerResponse, peer?: SettingsPeer) => {
+        const access = settingsAccessStatus(ctx, req, peer)
+        if (access !== 200) {
+          const error = { 401: 'unauthorized', 403: 'forbidden', 503: 'host-authentication-unavailable' }[access]
+          sendJson(res, access, { ok: false, error })
+          return
+        }
         if (req.method === 'GET') {
           if (settingsFailure !== undefined) {
             sendJson(res, 503, { ok: false, error: 'not-ready', message: settingsFailure })
@@ -869,7 +877,8 @@ export function apply(ctx: Context, config: Config) {
         }
         sendJson(res, status, response)
       },
-    }), 'subagent-library: settings api route')
+    }
+    wctx.effect(() => web.register(settingsRoute), 'subagent-library: settings api route')
   })
 
   registerLibraryTools(ctx, loadEffective, routeNoteText, () => settingsFailure)

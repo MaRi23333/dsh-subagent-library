@@ -8,7 +8,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { API_PATH, dispatch, jsonBody, makeHost, postJson, type MockHost } from './helpers.ts'
+import type { IncomingMessage } from 'node:http'
+import { API_PATH, JSON_HEADERS, dispatch, jsonBody, makeHost, ownerPeer, postJson, type HostOptions, type MockHost } from './helpers.ts'
 import { parse as parseYaml } from 'yaml'
 import { routeBinding } from '../src/profile-route.ts'
 
@@ -17,6 +18,107 @@ const ENTRY = { description: 'fake role for tests' }
 function hostWith(options: Parameters<typeof makeHost>[0] = {}): MockHost {
   return makeHost({ baseEntries: { 'good-entry': { ...ENTRY } }, ...options })
 }
+
+const restrictedPeer = { ...ownerPeer, principal: { kind: 'restricted' } }
+const deniedAdmissions: Array<{
+  name: string
+  status: number
+  connection?: HostOptions['connection']
+  peer?: typeof ownerPeer
+}> = [
+  { name: 'restricted native peer', status: 403, peer: restrictedPeer, connection: { admit: () => ({ peer: ownerPeer }) } },
+  { name: 'missing legacy service', status: 503 },
+  { name: 'missing legacy admission method', status: 503, connection: {} },
+  { name: 'throwing legacy service', status: 503, connection: { admit() { throw new Error('fixture error') } } },
+  { name: 'empty legacy admission', status: 503, connection: { admit: () => undefined } },
+  { name: 'legacy admission without a peer', status: 503, connection: { admit: () => ({}) } },
+  { name: 'legacy authentication denial', status: 401, connection: { admit: () => ({ rejection: 401 }) } },
+  { name: 'legacy access denial', status: 403, connection: { admit: () => ({ rejection: 403 }) } },
+  { name: 'restricted legacy peer', status: 403, connection: { admit: () => ({ peer: restrictedPeer }) } },
+]
+
+for (const { name, status, connection, peer } of deniedAdmissions) {
+  test(`settings admission stops ${name} before reading or changing settings`, async t => {
+    const onReadConfig = t.mock.fn()
+    const onReadBody = t.mock.fn()
+    const files = { '/roster/reader.yaml': 'description: fixture role\n' }
+    const user = { entries: { legacy: { description: 'fixture legacy role' } } }
+    const host = makeHost({ rosterFiles: files, user, connection, onReadConfig })
+    const fsCalls = (['readdir', 'readFile', 'mkdir', 'writeFile', 'rename', 'unlink'] as const)
+      .map(op => t.mock.method(host.fs, op))
+    const describe = t.mock.method(host.settings, 'describe')
+    const mutate = t.mock.method(host.settings, 'mutate')
+    host.servicesRead.length = 0
+
+    const get = await dispatch(host.web, API_PATH, { peer: peer ?? null })
+    const post = await dispatch(host.web, API_PATH, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ op: 'clear-legacy' }),
+      onReadBody,
+      peer: peer ?? null,
+    })
+    for (const response of [get, post]) {
+      assert.equal(response.status, status, response.body)
+      assert.equal(jsonBody(response).entries, undefined)
+      assert.equal(jsonBody(response).view, undefined)
+    }
+    for (const call of [...fsCalls, describe, mutate, onReadConfig, onReadBody]) assert.equal(call.mock.callCount(), 0)
+    assert.deepEqual(host.servicesRead, peer ? [] : ['connection', 'connection'])
+    assert.deepEqual(host.fs.files(), files)
+    assert.deepEqual(host.settings.userSection(), user)
+  })
+}
+
+test('settings admission precedes method and content-type checks', async () => {
+  const host = makeHost({ connection: { admit: () => ({ rejection: 401 }) } })
+  for (const method of ['PUT', 'POST']) {
+    const res = await dispatch(host.web, API_PATH, { method, peer: null })
+    assert.equal(res.status, 401, res.body)
+  }
+})
+
+test('the required native route accepts an admitted owner without consulting the legacy service', async () => {
+  const host = hostWith({ connection: { admit() { throw new Error('legacy service should not run') } } })
+  assert.equal(host.web.routes.get(API_PATH)?.auth, 'required')
+  assert.equal((await dispatch(host.web, API_PATH)).status, 200)
+  const saved = await postJson(host.web, { op: 'save', entries: { 'good-entry': { description: 'updated' } } })
+  assert.equal(saved.status, 200, saved.body)
+  assert.equal(parseYaml(host.fs.files()['/roster/good-entry.yaml']).description, 'updated')
+  assert.ok(!host.servicesRead.includes('connection'))
+})
+
+test('the old route looks up the current connection service on each request and accepts its owner', async () => {
+  const options: HostOptions = { rosterFiles: { '/roster/reader.yaml': 'description: initial\n' } }
+  const host = makeHost(options)
+  const get = () => dispatch(host.web, API_PATH, { peer: null })
+  assert.equal((await get()).status, 503)
+
+  const service = {
+    checks: 0,
+    admit(req: IncomingMessage) {
+      this.checks++
+      assert.equal(req.method, this.checks === 1 ? 'GET' : 'POST')
+      return { peer: ownerPeer }
+    },
+  }
+  options.connection = service
+  const open = await get()
+  assert.equal(open.status, 200, open.body)
+  const saved = await dispatch(host.web, API_PATH, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ op: 'save-entry', id: 'reader', expectedHash: jsonBody(open).hash, entry: { description: 'updated' } }),
+    peer: null,
+  })
+  assert.equal(saved.status, 200, saved.body)
+  assert.equal(service.checks, 2)
+  assert.deepEqual(parseYaml(host.fs.files()['/roster/reader.yaml']), { description: 'updated' })
+
+  options.connection = { admit: () => ({ rejection: 401 }) }
+  assert.equal((await get()).status, 401)
+  assert.equal(host.servicesRead.filter(name => name === 'connection').length, 4)
+})
 
 for (const profileName of [undefined, 'desktop', 'unsafe.']) {
   test(`catalog, group detail, delegation and settings GET perform no filesystem writes (${profileName ?? 'no profile'})`, async t => {

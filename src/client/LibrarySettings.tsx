@@ -4,7 +4,7 @@ import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { LibraryView, LibraryWrite, LibraryWriteResult, RoleUsage } from './index.tsx'
 import { Action, availability, GroupFields, memberState, References, RoleFields } from './editor-fields.tsx'
-import { equal, freshDraft, NEW, own, rebase, saveWrite, serverForm, validate, type Draft, type Form, type Tab } from './editor-state.ts'
+import { equal, freshDraft, NEW, own, rebase, saveWrite, serverForm, sortByEnabled, validate, type Draft, type Form, type Tab } from './editor-state.ts'
 import { BANNER, S, SETTINGS_CSS } from './settings-theme.ts'
 
 export interface LibrarySettingsInjected {
@@ -43,8 +43,8 @@ function CompareForm({ form }: { form?: Form }): React.ReactElement {
   } else {
     rows.push(['Provider', form.provider], ['模型', form.model], ['思考档位', form.reasoningEffort], ['输出上限', form.maxTokens],
       ['传输层', form.subagentProvider], ['深度上限', form.maxDepth], ['角色人设', form.persona])
-    if (form.inherit || form.routeNote) rows.push(['路由状态', form.inherit ? '保存后使用会话模型' : ({
-      profile: '当前 profile 路由', inherit: '使用会话模型', 'foreign-ignored': '共享 Provider 未注册',
+    if (form.inherit || form.routeNote) rows.push(['路由状态', form.inherit ? '保存后跟随主会话模型' : ({
+      profile: '当前 profile 路由', inherit: '跟随主会话模型', 'foreign-ignored': '共享 Provider 未注册',
       'profile-missing': '当前 Provider 未注册', 'overlay-broken': '路由无法读取',
     }[form.routeNote!])])
     if (form.filter) rows.push(['旧工具限制', form.clearToolFilter ? '保存时解除' : JSON.stringify(form.filter)])
@@ -103,11 +103,11 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
       return next
     })
   }
-  function reveal(id: string, slot?: string) {
+  function reveal(id: string, slot?: string, selector?: string) {
     requestAnimationFrame(() => {
       const card = root.current?.querySelector<HTMLElement>(`[data-card="${CSS.escape(id)}"]`)
       const member = slot && card?.querySelector<HTMLElement>(`[data-slot-key="${CSS.escape(slot)}"] [data-field="slot"]`)
-      const target = member || card?.querySelector<HTMLButtonElement>('[data-row-id]')
+      const target = member || (selector ? card?.querySelector<HTMLElement>(selector) : null) || card?.querySelector<HTMLButtonElement>('[data-row-id]')
       target?.focus({ preventScroll: true })
       target?.scrollIntoView({ block: 'nearest' })
     })
@@ -125,7 +125,12 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
     if (focus) requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>(`[data-tab="${next}"]`)?.focus())
   }
 
-  async function write(operation: LibraryWrite, row?: { id: string; draft: RowDraft }, success = '已保存。') {
+  async function write(
+    operation: LibraryWrite,
+    row?: { id: string; draft: RowDraft },
+    success = '已保存。',
+    options?: { keepExpanded?: boolean; focusSwitch?: boolean },
+  ) {
     if (writing.current) return
     writing.current = true
     readNumber.current++ // An older GET must never replace the write response.
@@ -139,9 +144,12 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
         setView(result.view)
         if (k && row) {
           put(k, undefined)
-          setExpanded(old => ({ ...old, [k]: false }))
-          if (operation.op === 'save-entry' || operation.op === 'save-group') reveal(operation.id)
-          else requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('[data-action="new"]')?.focus())
+          if (!options?.keepExpanded) setExpanded(old => ({ ...old, [k]: false }))
+          if (operation.op === 'save-entry' || operation.op === 'save-group') {
+            reveal(operation.id, undefined, options?.focusSwitch ? '[data-field="enabled"]' : undefined)
+          } else {
+            requestAnimationFrame(() => root.current?.querySelector<HTMLButtonElement>('[data-action="new"]')?.focus())
+          }
         }
         setNotice({ text: success })
       } else {
@@ -205,7 +213,14 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
       confirm: () => void write({ op: tab === 'roles' ? 'delete' : 'delete-group', id, expectedHash: currentView.hash }, { id, draft }, '已删除' + label + ' ' + id + '。') })
   }
   const needle = filters[tab].trim().toLowerCase()
-  const serverIds = Object.keys(tab === 'roles' ? view.entries : view.groups)
+  const roleCount = Object.keys(view.entries).length
+  const groupCount = Object.keys(view.groups).length
+  const hasDirtyTab = (kind: Tab) => Object.entries(drafts).some(([k, d]) =>
+    k.startsWith(kind + '/') && (d.conflict || !equal(d.base, d.form)))
+  const serverIds = sortByEnabled(
+    Object.keys(tab === 'roles' ? view.entries : view.groups),
+    id => (tab === 'roles' ? view.entries[id]?.enabled : view.groups[id]?.enabled) !== false,
+  )
   const ids = [...new Set([
     ...Object.keys(drafts).filter(k => k.startsWith(tab + '/') && !serverIds.includes(k.slice(tab.length + 1))).map(k => k.slice(tab.length + 1)),
     ...serverIds,
@@ -228,11 +243,15 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
             e.preventDefault()
             changeTab(e.key === 'Home' ? 'roles' : e.key === 'End' ? 'groups' : tab === 'groups' ? 'roles' : 'groups', true)
           }
-        }}>{kind === 'roles' ? '角色名册' : '编队'}</button>)}
+        }}><span>{kind === 'roles' ? '角色名册' : '编队'}</span>
+        <span className="library-tab-count">{kind === 'roles' ? roleCount : groupCount}</span>
+        {hasDirtyTab(kind) && <span className="library-tab-dot" aria-label="有未保存修改" title="有未保存修改" />}</button>)}
     </div>
     <section role="tabpanel" id={scope + '-panel'} aria-labelledby={scope + tab} className="library-panel">
-      <div style={BANNER.info}>{tab === 'roles'
-        ? <span>{view.profile && <><strong>当前 profile：<code>{view.profile}</code></strong>。</>}角色配置由引用它的编队共享。{view.profile && '模型路由按 profile 保存。'}</span>
+      <div className="library-banner" style={BANNER.info}>{tab === 'roles'
+        ? <span>{view.profile
+          ? <><strong>当前 profile：<code>{view.profile}</code></strong>（默认模型按 profile 保存）。同一角色可多次派遣并按需换模型（授权范围见「内置插件 → 子智能体」）；角色配置由编队共享。</>
+          : <>角色配置由引用它的编队共享。同一角色可多次派遣并按需换模型（授权范围见「内置插件 → 子智能体」）。</>}</span>
         : '编队支持逐个派遣，开启或关闭智能体团队均可使用。'}</div>
       {view.diagnostics?.length ? <details style={BANNER.warn}><summary>配置诊断（{view.diagnostics.length}）</summary>
         {view.diagnostics.map((item, i) => <div key={i}>{item.file ?? item.id} {item.message}</div>)}</details> : null}
@@ -259,26 +278,57 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
           const dirty = !equal(draft.base, form)
           const refs = own(view.roleUsages, id) ?? []
           const blocked = form.kind === 'groups' ? form.members.filter(m => memberState(view, form, m)).length : 0
-          const roleState = form.kind === 'roles' && availability(own(view.entries, id))
+          const savedRole = form.kind === 'roles' ? own(view.entries, id) : undefined
+          const roleState = savedRole && savedRole.enabled !== false ? availability(savedRole) : ''
           const contentId = scope + tab + id
           function change(next: Form) {
             put(k, equal(draft.base, next) && !stale ? undefined : { ...draft, form: next, message: undefined, references: undefined,
               conflict: isNew && form.id !== next.id && !draft.awaitingCurrent ? false : draft.conflict })
             setNotice(undefined)
           }
-          return <article key={k} className="dsh-library-card" data-card={id} style={{ ...S.row, ...(!form.enabled && S.rowOff), ...(open && S.rowOpen) }}>
-            <div style={S.head}><button type="button" style={S.disclosure} className="dsh-library-disclosure" data-row-id={id} data-action="toggle"
+          function toggleEnabled(checked: boolean) {
+            const nextForm: Form = { ...form, enabled: checked }
+            if (!isNew && !dirty && !stale && current) {
+              const nextDraft: RowDraft = { ...draft, form: nextForm, message: undefined, references: undefined }
+              const error = validate(nextForm, currentView, false, draft.base)
+              if (error) {
+                put(k, { ...nextDraft, message: error })
+                setExpanded(old => ({ ...old, [k]: true }))
+                return
+              }
+              const impact = form.kind === 'roles' && !checked && refs.length ? ` ${refs.length} 名编队成员暂时无法派遣。` : ''
+              void write(
+                saveWrite(nextDraft, currentView),
+                { id, draft: nextDraft },
+                `已${checked ? '启用' : '停用'}${label} ${id}。${impact}`,
+                { keepExpanded: open, focusSwitch: true },
+              )
+              return
+            }
+            change(nextForm)
+            setExpanded(old => ({ ...old, [k]: true }))
+          }
+          return <article key={k} className="dsh-library-card" data-card={id}
+            data-open={open ? '' : undefined} data-disabled={!form.enabled ? '' : undefined}>
+            <div className="library-card-head" style={S.head}><button type="button" style={S.disclosure} className="dsh-library-disclosure" data-row-id={id} data-action="toggle"
               aria-expanded={open} aria-controls={contentId} onClick={() => setExpanded(old => ({ ...old, [k]: !open }))}>
-              <span aria-hidden="true" style={{ ...S.chevron, transform: open ? 'rotate(90deg)' : undefined }}>❯</span>
-              <span style={S.titleRow}><strong style={form.kind === 'roles' ? S.id : undefined}>{isNew ? '新建' + label : form.kind === 'groups' ? form.name || id : id}</strong>
+              <span aria-hidden="true" className="library-card-chevron" style={{ ...S.chevron, transform: open ? 'rotate(90deg)' : undefined }}>❯</span>
+              <span className="library-card-title" style={S.titleRow}><strong style={form.kind === 'roles' ? S.id : undefined}>{isNew ? '新建' + label : form.kind === 'groups' ? form.name || id : id}</strong>
                 {dirty && !isNew && <span style={S.dirtyChip}>未保存</span>}{stale && <span style={S.dirtyChip}>版本冲突</span>}</span></button>
               <label style={S.headToggle}><input className="dsh-library-switch" type="checkbox" role="switch" data-field="enabled" aria-label={label + '启用状态'}
-                checked={form.enabled} disabled={readonly} onChange={e => { change({ ...form, enabled: e.target.checked }); setExpanded(old => ({ ...old, [k]: true })) }} />
+                checked={form.enabled} disabled={readonly} onChange={e => toggleEnabled(e.target.checked)} />
                 {form.enabled ? '已启用' : '已停用'}</label></div>
-            {!open && <div style={S.overview}><p style={S.excerpt}>{form.description || '填写' + label + '的用途。'}</p>
+            {!open && <div className="library-card-overview" style={S.overview}><p style={S.excerpt}>{form.description || '填写' + label + '的用途。'}</p>
               <div style={S.route}>{form.kind === 'groups'
-                ? <><span style={S.metaLabel}>{form.members.length} 名成员</span>{blocked > 0 && <span style={S.dirtyChip}>{blocked} 名暂时无法派遣</span>}</>
-                : <><span style={S.metaLabel}>模型</span><code style={S.model}>{form.model || '跟随会话'}</code>
+                ? <><span style={S.metaLabel}>{form.members.length} 名成员</span>
+                  {form.members.slice(0, 6).map((m, idx) => {
+                    const mState = memberState(view, form, m)
+                    const chipText = !m.slot || m.slot === m.role ? (m.role || m.slot || `成员 ${idx + 1}`) : `${m.slot} → ${m.role}`
+                    return <span key={idx} className="library-member-chip" style={mState && form.enabled ? S.dirtyChip : S.glyph}>{chipText}</span>
+                  })}
+                  {form.members.length > 6 && <span style={S.glyph}>+{form.members.length - 6}</span>}
+                  {blocked > 0 && form.enabled && <span style={S.dirtyChip}>{blocked} 名暂时无法派遣</span>}</>
+                : <><span style={S.metaLabel}>模型</span><code style={S.model}>{form.model || '跟随主会话'}</code>
                   {form.provider && <code style={S.provider}>{form.provider}</code>}{form.reasoningEffort && <span style={S.glyph}>思考 {form.reasoningEffort}</span>}
                   {refs.length > 0 && <span style={S.glyph}>{refs.length} 名编队成员在用</span>}{roleState && !isNew && <span style={S.dirtyChip}>{roleState}</span>}</>}</div></div>}
             <div id={contentId} hidden={!open}>{open && <fieldset disabled={readonly} className="library-editor" style={S.body}>
@@ -290,7 +340,7 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
                 <References refs={draft.references} view={view} jump={jump} title="无法删除，以下编队成员还在使用这个角色" />
                 <span>请给这些成员更换角色，或将他们移出编队后再删除。</span></div>
                 : form.kind === 'roles' && draft.message && <div role="alert" style={BANNER.warn}>{draft.message}</div>}
-              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump }} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
+              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump }} message={draft.message} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
               <div style={S.actions}>{!isNew && current && <Action action="delete" tone="danger" disabled={stale} onClick={() => remove(id, draft)}>删除{label}</Action>}
                 <span style={S.spacer} />
                 {(dirty || stale) && <Action action="revert" tone="ghost" onClick={() => {
@@ -307,7 +357,9 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
             </fieldset>}</div>
           </article>
         })}</div>
-      <details style={S.footer}><summary style={S.footerSummary}>存储与备份说明</summary><p style={S.hint}>
+      <details className="library-footer" style={S.footer} onToggle={e => {
+        if (e.currentTarget.open) e.currentTarget.scrollIntoView({ block: 'nearest' })
+      }}><summary>存储与备份说明</summary><p style={S.footerNote}>
         角色保存在 <code>{view.dir || '~/.dsh/subagents/'}</code>，编队位于该目录下的 <code>_groups/</code>。
         备份时一并保留角色文件、编队和 <code>_profiles/</code> 中的模型路由。</p></details>
     </section>

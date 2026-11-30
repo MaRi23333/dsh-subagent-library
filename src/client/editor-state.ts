@@ -1,5 +1,5 @@
 import type { LibraryView, LibraryWrite, RouteFields, StoredEntry, StoredGroup } from './index.tsx'
-import { entryIdIssue, memberCodeErrors } from '../entry-id.ts'
+import { entryIdIssue, MAX_ID_LENGTH, memberCodeErrors } from '../entry-id.ts'
 
 export type Tab = 'roles' | 'groups'
 export const NEW = '@new'
@@ -46,6 +46,29 @@ export interface Draft {
 
 export function emptyMember(): MemberForm {
   return { slot: '', role: '', assignment: '' }
+}
+
+/** Pick an unused valid member code derived from a role ID. */
+export function suggestSlot(roleId: string, otherSlots: readonly string[]): string {
+  const base = roleId.trim()
+  if (entryIdIssue(base)) return ''
+  const used = new Set(otherSlots.map(slot => slot.trim()).filter(Boolean))
+  if (!used.has(base)) return base
+  for (let n = 2; n < 1000; n++) {
+    const suffix = `-${n}`
+    const prefix = base.slice(0, MAX_ID_LENGTH - suffix.length).replace(/-+$/, '') || 'm'
+    const candidate = `${prefix}${suffix}`
+    if (!used.has(candidate) && !entryIdIssue(candidate)) return candidate
+  }
+  return ''
+}
+
+/** Place enabled items before disabled items while preserving relative order within each group. */
+export function sortByEnabled(ids: readonly string[], isEnabled: (id: string) => boolean): string[] {
+  const enabled: string[] = []
+  const disabled: string[] = []
+  for (const id of ids) (isEnabled(id) ? enabled : disabled).push(id)
+  return [...enabled, ...disabled]
 }
 
 function roleForm(id: string, row: StoredEntry): RoleForm {

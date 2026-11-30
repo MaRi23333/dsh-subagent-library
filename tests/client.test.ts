@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseView } from '../src/client/index.tsx'
-import { freshDraft, rebase, saveWrite, serverForm } from '../src/client/editor-state.ts'
+import { freshDraft, rebase, saveWrite, serverForm, sortByEnabled, suggestSlot } from '../src/client/editor-state.ts'
 
 test('parseView maps legacyCount — the migration banner depends on it', () => {
   const view = parseView({
@@ -133,4 +133,20 @@ test('recreating a concurrently deleted role keeps the tool restrictions from it
   const kept = rebase({ ...draft, form: { ...draft.form, description: 'restored' } }, undefined)
   assert.deepEqual(saveWrite(kept, deleted), { op: 'save-entry', id: 'writer', expectedHash: 'after-delete',
     entry: { description: 'restored', toolFilter: filter } })
+})
+
+test('suggestSlot derives an unused member code from a role ID and respects the 64-char cap', () => {
+  assert.equal(suggestSlot('reviewer', []), 'reviewer')
+  assert.equal(suggestSlot('reviewer', ['reviewer']), 'reviewer-2')
+  assert.equal(suggestSlot('reviewer', ['reviewer', 'reviewer-2']), 'reviewer-3')
+  const longId = 'a'.repeat(64)
+  const suffixed = suggestSlot(longId, [longId])
+  assert.equal(suffixed.length, 64)
+  assert.ok(suffixed.endsWith('-2'))
+  assert.equal(suggestSlot('Invalid Role', []), '')
+})
+
+test('sortByEnabled keeps enabled items before disabled items in stable order', () => {
+  const sorted = sortByEnabled(['a', 'b', 'c', 'd'], id => id === 'b' || id === 'd')
+  assert.deepEqual(sorted, ['b', 'd', 'a', 'c'])
 })

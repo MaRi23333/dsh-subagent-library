@@ -99,6 +99,9 @@ export type LibraryWriteResult =
 
 /** Host error codes that carry no `message`; map them to user-facing text. */
 const ERROR_TEXT: Record<string, string> = {
+  'unauthorized': '请重新登录 DSH，再打开子代理库设置。',
+  'forbidden': '当前身份无权管理子代理库设置。',
+  'host-authentication-unavailable': 'DSH 身份验证服务暂不可用，请稍后重试。',
   'not-ready': '设置服务尚未就绪，请稍后重试。',
   'readonly': '设置服务只读，无法完成该操作。',
   'content-type-json-required': '请求被拒绝：写入只接受 JSON。',
@@ -153,17 +156,28 @@ export const parseView = (value: WireView): LibraryView => ({
   ...(value.routeWriteProblem && { routeWriteProblem: value.routeWriteProblem }),
 })
 
+async function readSettingsBody(response: Response): Promise<WireView> {
+  // The native router can reject a request before our JSON handler runs.
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    if (response.status === 401) return { error: 'unauthorized' }
+    if (response.status === 403) return { error: 'forbidden' }
+    if (response.status === 503) return { error: 'not-ready' }
+  }
+  const body: unknown = await response.json()
+  return typeof body === 'object' && body !== null ? body as WireView : {}
+}
+
 async function readView(): Promise<LibraryView> {
   const response = await fetch(API_PATH, { cache: 'no-store' })
-  const body: unknown = await response.json()
-  if (!response.ok || typeof body !== 'object' || body === null || (body as WireView).ok !== true) {
-    const error = (body as WireView | null)?.error
+  const body = await readSettingsBody(response)
+  if (!response.ok || body.ok !== true) {
+    const error = body.error
     // A diagnostic `message` (e.g. settings-seam registration failure) wins
     // over the generic per-code text.
-    const message = (body as WireView | null)?.message
+    const message = body.message
     throw new Error(message ?? (error !== undefined ? ERROR_TEXT[error] : undefined) ?? '子代理库接口不可用（插件未加载？）')
   }
-  return parseView(body as WireView)
+  return parseView(body)
 }
 
 async function writeView(write: LibraryWrite): Promise<LibraryWriteResult> {
@@ -174,8 +188,7 @@ async function writeView(write: LibraryWrite): Promise<LibraryWriteResult> {
       body: JSON.stringify(write),
       cache: 'no-store',
     })
-    const body: unknown = await response.json()
-    const wire = (typeof body === 'object' && body !== null ? body : {}) as WireView
+    const wire = await readSettingsBody(response)
     if (!response.ok || wire.ok !== true) {
       return {
         ok: false,

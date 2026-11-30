@@ -6,6 +6,20 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.4.1] — 2026-11-30
+
+### 变更 / Changed
+
+- 角色和编队卡片支持直接启停，启用项置前，页签显示条目数与未保存状态。
+  - Toggle roles and groups directly from their cards. Enabled entries appear first, and tabs show counts and unsaved changes.
+- 新增编队成员时可从角色 ID 建议代号，角色卡片显示模型选择来源。
+  - Suggest member slots from role IDs and show the source of the model selection on role cards.
+
+### 安全 / Security
+
+- 子代理库设置的读取和修改均要求 DSH 所有者身份。身份验证服务不可用时，设置接口会拒绝访问。
+  - Reading or changing the subagent library settings requires an authenticated DSH owner. The settings API denies access when host authentication is unavailable.
+
 ## [0.4.0] — 2026-11-25
 
 ### 新增 / Added
@@ -166,7 +180,8 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
-[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.5...v0.3.6
 [0.3.5]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.4...v0.3.5

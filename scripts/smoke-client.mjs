@@ -59,6 +59,27 @@ assert.equal(svg.props.width, 20)
 assert.equal(svg.props.height, 20)
 assert.equal(svg.props.stroke, 'currentColor')
 assert.equal(icon.component({ size: 18, active: false }).props.width, 18)
+
+// Native routes can reject before the plugin sends JSON. Both settings actions
+// should give the owner the same explanation in that case.
+const { readView, writeView } = section.spec.inject()
+const previousFetch = globalThis.fetch
+try {
+  for (const [status, message] of [
+    [401, '请重新登录 DSH，再打开子代理库设置。'],
+    [403, '当前身份无权管理子代理库设置。'],
+    [503, '设置服务尚未就绪，请稍后重试。'],
+  ]) {
+    globalThis.fetch = async () => new Response(null, { status })
+    await assert.rejects(readView, { message })
+    const write = await writeView({ op: 'clear-legacy', expectedHash: 'smoke' })
+    assert.equal(write.ok, false)
+    assert.equal(write.message, message)
+  }
+} finally {
+  globalThis.fetch = previousFetch
+}
+
 for (const cleanup of cleanups.reverse()) cleanup?.()
 assert.equal(registrations.size, 0, 'unloading must remove both settings registrations')
 
