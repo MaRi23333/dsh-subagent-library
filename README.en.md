@@ -28,7 +28,7 @@ The main agent uses `list_subagents` to find a saved role and `delegate` to give
 
 ## Manage your roster
 
-In **Settings → Subagent Library → Role roster**, filter by role ID, description, or model. Expand a card to edit its prompt, default model, and reasoning effort. Disable a role to set it aside and enable it again when you need it.
+In **Settings → Subagent Library → Role roster**, filter by role ID, description, or model. Expand a card to edit its prompt, default model, and reasoning effort. Search the current model catalogue by provider to choose a default model, or enter an unlisted route manually. Disable a role to set it aside and enable it again when you need it.
 
 Each role has its own YAML file under `~/.dsh/subagents/` by default. Create roles in Settings, edit the files yourself, or ask a main agent with write access to that directory to configure one for you. Saved changes take effect on the next lookup or dispatch. Desktop and Web profiles can use different models for the same role.
 

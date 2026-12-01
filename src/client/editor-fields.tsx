@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { entryIdIssue, MAX_ID_LENGTH, memberCodeErrors } from '../entry-id.ts'
-import type { LibraryView, RoleUsage, StoredEntry } from './index.tsx'
+import type { LibraryView, ModelProvider, RoleUsage, StoredEntry } from './index.tsx'
 import { emptyMember, own, suggestSlot, type Form, type GroupForm, type RoleForm } from './editor-state.ts'
 import { BANNER, S } from './settings-theme.ts'
 
@@ -84,11 +84,12 @@ const notes: Record<NonNullable<StoredEntry['routeNote']>, string> = {
   'overlay-broken': '当前 profile 的路由无法读取，可重新设置或设为跟随主会话模型。',
 }
 
-export function RoleFields({ form, isNew, change, view, refs, jump, message }: {
+export function RoleFields({ form, isNew, change, view, refs, jump, models, message }: {
   form: RoleForm
   isNew: boolean
   change: (next: Form) => void
   view: LibraryView
+  models?: ModelProvider[]
   refs: RoleUsage[]
   jump: (ref: RoleUsage) => void
   message?: string
@@ -119,6 +120,33 @@ export function RoleFields({ form, isNew, change, view, refs, jump, message }: {
   )
   const [advancedOpen, setAdvancedOpen] = useState(advancedAlert)
   useEffect(() => { if (advancedAlert) setAdvancedOpen(true) }, [advancedAlert])
+  const modelSearchId = useId()
+  const [manualRoute, setManualRoute] = useState<boolean>()
+  const partialRoute = Boolean(form.provider) !== Boolean(form.model)
+  const hasModels = Boolean(models?.some(group => group.models.length > 0))
+  const useManualRoute = !hasModels || (manualRoute ?? partialRoute)
+  const modelGroups = models?.map(group => ({ ...group, models: [...group.models] })) ?? []
+  if (form.provider && form.model && !modelGroups.some(group => group.id === form.provider && group.models.some(model => model.id === form.model))) {
+    const group = modelGroups.find(item => item.id === form.provider)
+    if (group) group.models.unshift({ id: form.model, name: '当前自定义模型' })
+    else modelGroups.unshift({ id: form.provider, name: form.provider, models: [{ id: form.model, name: '当前自定义模型' }] })
+  }
+  const modelRoutes = modelGroups.flatMap(group => group.models.map(model => ({
+    provider: group.id, model: model.id,
+  })))
+  const routeKey = (provider: string, model: string) => JSON.stringify([provider, model])
+  const currentRoute = form.provider && form.model ? routeKey(form.provider, form.model) : ''
+  const [modelQuery, setModelQuery] = useState('')
+  const search = modelQuery.trim().toLowerCase()
+  const filteredGroups = modelGroups.map(group => ({
+    ...group,
+    models: group.models.filter(model => !search || [group.id, group.name, model.id, model.name]
+      .some(value => value.toLowerCase().includes(search))),
+  })).filter(group => group.models.length > 0)
+  const currentGroup = modelGroups.find(group => group.id === form.provider)
+  const currentModel = currentGroup?.models.find(model => model.id === form.model)
+  const currentFilteredOut = currentModel && !filteredGroups.some(group => group.id === form.provider
+    && group.models.some(model => model.id === form.model))
   return <>
     {saved?.launchable === false && saved.enabled !== false && !saved.toolFilter && <div style={BANNER.warn}>
       <strong>{availability(saved)}</strong>{saved.reason && <span>{saved.reason}</span>}</div>}
@@ -129,8 +157,36 @@ export function RoleFields({ form, isNew, change, view, refs, jump, message }: {
         ? (form.routeNote ? notes[form.routeNote] : '模型与思考档位按当前 profile 保存；派遣时也可按需临时切换其他授权模型。')
         : '这里编辑角色的共享默认模型。全部留空后保存，共享默认将跟随主会话模型。共享路由变更后，绑定旧默认路由的 profile 需重新设置。')}</p></div>
     <div className="library-grid" style={S.grid}>
-      <Field name="provider" label="Provider" value={form.provider} change={v => route('provider', v)} readOnly={routeReadOnly} placeholder="跟随主会话" />
-      <Field name="model" label="模型" value={form.model} change={v => route('model', v)} readOnly={routeReadOnly} placeholder="跟随主会话" />
+      <div style={{ ...S.field, gridColumn: '1 / -1' }}>
+        {useManualRoute ? <>
+          <div className="library-grid" style={S.grid}>
+            <Field name="provider" label="Provider" value={form.provider} change={v => { setManualRoute(true); route('provider', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
+            <Field name="model" label="模型" value={form.model} change={v => { setManualRoute(true); route('model', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
+          </div>
+          {hasModels && !routeReadOnly && <Action action="catalog-model-route" className="library-link" onClick={() => setManualRoute(false)}>从模型列表选择</Action>}
+        </> : <>
+          <label htmlFor={modelSearchId} style={S.fieldLabel}>模型</label>
+          <input id={modelSearchId} value={modelQuery} onChange={event => setModelQuery(event.target.value)}
+            placeholder="搜索模型或供应商" style={S.input} autoComplete="off" disabled={routeReadOnly} />
+          <select aria-label="选择 Provider 和模型" data-field="model-route" value={currentRoute}
+            disabled={routeReadOnly || filteredGroups.length === 0}
+            onChange={event => {
+              const selected = modelRoutes.find(item => routeKey(item.provider, item.model) === event.target.value)
+              if (selected) patch({ provider: selected.provider, model: selected.model, inherit: false })
+            }} style={{ ...S.input, marginTop: 6 }}>
+            <option value="" disabled>选择 Provider 和模型</option>
+            {currentFilteredOut && <option value={currentRoute}>{currentModel.name} · {currentGroup?.name}</option>}
+            {filteredGroups.map(group => <optgroup key={group.id} label={group.name === group.id ? group.id : `${group.name} · ${group.id}`}>
+              {group.models.map(model => <option key={routeKey(group.id, model.id)} value={routeKey(group.id, model.id)}>
+                {model.name === model.id ? model.id : `${model.name} · ${model.id}`}
+                {group.id === form.provider && model.id === form.model ? ` · ${group.name}` : ''}
+              </option>)}
+            </optgroup>)}
+          </select>
+          {search && filteredGroups.length === 0 && <span role="status" style={S.hint}>没有匹配结果</span>}
+          {!routeReadOnly && <Action action="manual-model-route" className="library-link" onClick={() => setManualRoute(true)}>手动输入 Provider / 模型</Action>}
+        </>}
+      </div>
       <Field name="reasoningEffort" label="思考档位" value={form.reasoningEffort} change={v => route('reasoningEffort', v)} readOnly={routeReadOnly} placeholder="例如 high" />
       <Field name="maxTokens" label="输出上限" value={form.maxTokens} change={v => route('maxTokens', v)} readOnly={routeReadOnly} min={1} placeholder="tokens" />
     </div>

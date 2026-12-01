@@ -2,13 +2,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import type { InjectFace, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
-import type { LibraryView, LibraryWrite, LibraryWriteResult, RoleUsage } from './index.tsx'
+import type { LibraryView, LibraryWrite, LibraryWriteResult, ModelProvider, RoleUsage } from './index.tsx'
 import { Action, availability, GroupFields, memberState, References, RoleFields } from './editor-fields.tsx'
 import { equal, freshDraft, NEW, own, rebase, saveWrite, serverForm, sortByEnabled, validate, type Draft, type Form, type Tab } from './editor-state.ts'
 import { BANNER, S, SETTINGS_CSS } from './settings-theme.ts'
 
 export interface LibrarySettingsInjected {
   readView: () => Promise<LibraryView>
+  readModels: () => Promise<ModelProvider[] | undefined>
   writeView: (write: LibraryWrite) => Promise<LibraryWriteResult>
   subscribeRefresh: (fn: (revision?: number) => void) => () => void
 }
@@ -52,10 +53,11 @@ function CompareForm({ form }: { form?: Form }): React.ReactElement {
   return <dl>{rows.map(([name, value], i) => <div key={i}><dt>{name}</dt><dd>{value || '—'}</dd></div>)}</dl>
 }
 
-export function LibrarySettings({ readView, writeView, subscribeRefresh }: LibrarySettingsProps): React.ReactElement {
+export function LibrarySettings({ readView, readModels, writeView, subscribeRefresh }: LibrarySettingsProps): React.ReactElement {
   const scope = useId()
   const root = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<LibraryView | null>(null)
+  const [models, setModels] = useState<ModelProvider[]>()
   const [tab, setTab] = useState<Tab>('roles')
   const [filters, setFilters] = useState({ roles: '', groups: '' })
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
@@ -67,6 +69,7 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
   const writing = useRef(false)
   const pendingRefresh = useRef(false)
   const readNumber = useRef(0)
+  const modelReadNumber = useRef(0)
   const load = useCallback(async (manual = false) => {
     if (writing.current) { pendingRefresh.current = true; return }
     const request = ++readNumber.current
@@ -74,6 +77,10 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
       const latest = await readView()
       if (!active.current || request !== readNumber.current) return
       setView(latest)
+      const modelRequest = ++modelReadNumber.current
+      void readModels().then(catalog => {
+        if (active.current && modelRequest === modelReadNumber.current && catalog) setModels(catalog)
+      })
       setDrafts(rows => {
         if (!Object.values(rows).some(row => row.awaitingCurrent)) return rows
         return Object.fromEntries(Object.entries(rows).map(([id, row]) =>
@@ -83,12 +90,12 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
     } catch (error) {
       if (active.current && request === readNumber.current) setNotice({ text: String(error), error: true })
     }
-  }, [readView])
+  }, [readModels, readView])
   useEffect(() => {
     active.current = true
     void load()
     const unsubscribe = subscribeRefresh(() => { void load() })
-    return () => { active.current = false; readNumber.current++; unsubscribe() }
+    return () => { active.current = false; readNumber.current++; modelReadNumber.current++; unsubscribe() }
   }, [load, subscribeRefresh])
 
   const keyFor = (kind: Tab, id: string) => kind + '/' + id
@@ -340,7 +347,7 @@ export function LibrarySettings({ readView, writeView, subscribeRefresh }: Libra
                 <References refs={draft.references} view={view} jump={jump} title="无法删除，以下编队成员还在使用这个角色" />
                 <span>请给这些成员更换角色，或将他们移出编队后再删除。</span></div>
                 : form.kind === 'roles' && draft.message && <div role="alert" style={BANNER.warn}>{draft.message}</div>}
-              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump }} message={draft.message} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
+              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump, models }} message={draft.message} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
               <div style={S.actions}>{!isNew && current && <Action action="delete" tone="danger" disabled={stale} onClick={() => remove(id, draft)}>删除{label}</Action>}
                 <span style={S.spacer} />
                 {(dirty || stale) && <Action action="revert" tone="ghost" onClick={() => {

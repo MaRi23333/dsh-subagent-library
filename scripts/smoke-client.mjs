@@ -37,10 +37,15 @@ assert.ok(exported !== null && typeof exported === 'object', 'client factory mus
 // Exercise the native settings registration without browser DOM or API access.
 const registrations = new Map()
 const cleanups = []
+const groups = [
+  { id: 'provider-a', name: 'Provider A', models: [{ id: 'same-model', name: 'Same Model' }] },
+  { id: 'custom-provider', name: 'Custom Provider', models: [{ id: 'same-model', name: 'Same Model' }] },
+]
+const session = { modelCatalog: async () => ({ ok: true, value: { groups } }) }
 exported.apply({
   effect: (effect) => { cleanups.push(effect()) },
   locale: { register: () => () => {} },
-  remote: { $on: () => () => {} },
+  remote: { $on: () => () => {}, session },
   slots: {
     inject: (_name, callback) => { cleanups.push(callback()) },
     register: (spec, component) => {
@@ -62,7 +67,12 @@ assert.equal(icon.component({ size: 18, active: false }).props.width, 18)
 
 // Native routes can reject before the plugin sends JSON. Both settings actions
 // should give the owner the same explanation in that case.
-const { readView, writeView } = section.spec.inject()
+const { readView, readModels, writeView } = section.spec.inject()
+assert.deepEqual(await readModels(), groups)
+session.modelCatalog = async () => ({ ok: false })
+assert.equal(await readModels(), undefined, 'catalog errors should leave manual entry available')
+delete session.modelCatalog
+assert.equal(await readModels(), undefined, 'older hosts can omit the catalog method')
 const previousFetch = globalThis.fetch
 try {
   for (const [status, message] of [

@@ -85,6 +85,12 @@ export interface LibraryView {
   routeWriteProblem?: string
 }
 
+export interface ModelProvider {
+  id: string
+  name: string
+  models: Array<{ id: string; name: string }>
+}
+
 export type LibraryWrite =
   | { op: 'save-entry'; id: string; entry: StoredEntry; route?: RouteFields | { inherit: true }; clearToolFilter?: boolean; expectedHash: string }
   | { op: 'save-group'; id: string; group: StoredGroup; expectedHash: string }
@@ -156,6 +162,33 @@ export const parseView = (value: WireView): LibraryView => ({
   ...(value.routeWriteProblem && { routeWriteProblem: value.routeWriteProblem }),
 })
 
+/** Read the same host-generation model catalogue used by native selectors. */
+async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | undefined> {
+  try {
+    const session = (ctx.remote as unknown as {
+      session?: { modelCatalog?: () => Promise<{ ok: boolean; value?: { groups?: unknown }; error?: unknown }> }
+    }).session
+    if (typeof session?.modelCatalog !== 'function') return undefined
+    const result = await session.modelCatalog()
+    if (!result.ok || !Array.isArray(result.value?.groups)) return undefined
+    return result.value.groups.flatMap((candidate): ModelProvider[] => {
+      if (typeof candidate !== 'object' || candidate === null) return []
+      const group = candidate as { id?: unknown; name?: unknown; models?: unknown }
+      if (typeof group.id !== 'string' || !group.id || !Array.isArray(group.models)) return []
+      const models = group.models.flatMap((candidate): ModelProvider['models'] => {
+        if (typeof candidate !== 'object' || candidate === null) return []
+        const model = candidate as { id?: unknown; name?: unknown }
+        return typeof model.id === 'string' && model.id
+          ? [{ id: model.id, name: typeof model.name === 'string' && model.name ? model.name : model.id }]
+          : []
+      })
+      return [{ id: group.id, name: typeof group.name === 'string' && group.name ? group.name : group.id, models }]
+    })
+  } catch {
+    return undefined
+  }
+}
+
 async function readSettingsBody(response: Response): Promise<WireView> {
   // The native router can reject a request before our JSON handler runs.
   if (!response.headers.get('content-type')?.includes('application/json')) {
@@ -209,6 +242,7 @@ export const inject = ['slots', 'locale', 'remote']
 
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'subagent-library: dictionaries')
+  const readModels = () => readModelCatalog(ctx)
 
   // Re-read the roster when the host reports a change to this namespace.
   const listeners = new Set<(revision?: number) => void>()
@@ -235,7 +269,7 @@ export function apply(ctx: ClientContext): void {
     id: NS,
     order: 40,
     label: () => '子代理库',
-    inject: (): LibrarySettingsInjected => ({ readView, writeView, subscribeRefresh }),
+    inject: (): LibrarySettingsInjected => ({ readView, readModels, writeView, subscribeRefresh }),
   }, LibrarySettings))
 
   registerSettingsNavIcon(ctx)
