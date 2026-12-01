@@ -6,6 +6,7 @@
  */
 import { createRequire } from 'node:module'
 import assert from 'node:assert/strict'
+import { Context, Service } from '@deepseek-ai/cordis'
 
 const require = createRequire(import.meta.url)
 const factories = new Map()
@@ -36,24 +37,30 @@ assert.ok(exported !== null && typeof exported === 'object', 'client factory mus
 
 // Exercise the native settings registration without browser DOM or API access.
 const registrations = new Map()
-const cleanups = []
 const groups = [
   { id: 'provider-a', name: 'Provider A', models: [{ id: 'same-model', name: 'Same Model' }] },
   { id: 'custom-provider', name: 'Custom Provider', models: [{ id: 'same-model', name: 'Same Model' }] },
 ]
 const session = { modelCatalog: async () => ({ ok: true, value: { groups } }) }
-exported.apply({
-  effect: (effect) => { cleanups.push(effect()) },
-  locale: { register: () => () => {} },
-  remote: { $on: () => () => {}, session },
-  slots: {
-    inject: (_name, callback) => { cleanups.push(callback()) },
-    register: (spec, component) => {
-      registrations.set(spec.name, { spec, component })
-      return () => registrations.delete(spec.name)
-    },
-  },
-})
+const ctx = new Context()
+class Remote extends Service {
+  constructor(ctx) { super(ctx, 'remote') }
+  $on() { return () => {} }
+}
+class Slots extends Service {
+  constructor(ctx) { super(ctx, 'slots') }
+  inject(_name, callback) { return this.ctx.effect(callback) }
+  register(spec, component) {
+    registrations.set(spec.name, { spec, component })
+    return () => registrations.delete(spec.name)
+  }
+}
+await ctx.plugin(ctx => { new Remote(ctx); new Slots(ctx) })
+const sessionFiber = ctx.plugin(ctx => { ctx.provide('remote.session', session) })
+await sessionFiber
+ctx.provide('locale', { register: () => () => {} })
+const plugin = ctx.plugin(exported)
+await plugin
 const section = registrations.get('settings.section')
 const icon = registrations.get('settings.section.icon')
 assert.equal(section?.spec.id, 'subagent-library')
@@ -71,8 +78,8 @@ const { readView, readModels, writeView } = section.spec.inject()
 assert.deepEqual(await readModels(), groups)
 session.modelCatalog = async () => ({ ok: false })
 assert.equal(await readModels(), undefined, 'catalog errors should leave manual entry available')
-delete session.modelCatalog
-assert.equal(await readModels(), undefined, 'older hosts can omit the catalog method')
+await sessionFiber.dispose()
+assert.equal(await readModels(), undefined, 'older hosts can omit the catalog namespace')
 const previousFetch = globalThis.fetch
 try {
   for (const [status, message] of [
@@ -90,7 +97,7 @@ try {
   globalThis.fetch = previousFetch
 }
 
-for (const cleanup of cleanups.reverse()) cleanup?.()
+await plugin.dispose()
 assert.equal(registrations.size, 0, 'unloading must remove both settings registrations')
 
 console.log('client ModuleLoader smoke OK: registered "dsh-subagent-library", factory executed')

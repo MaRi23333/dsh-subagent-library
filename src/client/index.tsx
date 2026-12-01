@@ -165,9 +165,11 @@ export const parseView = (value: WireView): LibraryView => ({
 /** Read the same host-generation model catalogue used by native selectors. */
 async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | undefined> {
   try {
-    const session = (ctx.remote as unknown as {
-      session?: { modelCatalog?: () => Promise<{ ok: boolean; value?: { groups?: unknown }; error?: unknown }> }
-    }).session
+    // Cordis scopes each Remote namespace as its own service. Look it up as
+    // optional so older hosts can still open the editor and enter a route.
+    const session = ctx.get('remote.session') as {
+      modelCatalog?: () => Promise<{ ok: boolean; value?: { groups?: unknown } }>
+    } | undefined
     if (typeof session?.modelCatalog !== 'function') return undefined
     const result = await session.modelCatalog()
     if (!result.ok || !Array.isArray(result.value?.groups)) return undefined
