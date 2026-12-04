@@ -6,6 +6,18 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.4.2] — 2026-12-04
+
+### 新增 / Added
+
+- 可在角色编辑器按供应商搜索当前 DSH 模型目录，并选择角色默认模型。支持手动填写与跟随主会话。
+  - Search the current DSH model catalog by provider and choose a role default. Manual entry and following the parent session remain available.
+
+### 修复 / Fixed
+
+- 改进委派工具引导，优先查询名册。临时选模参数不全时，提示如何查授权模型或沿用角色默认配置。
+  - Guide the parent agent to look up saved roles before delegating. Incomplete model overrides now explain how to find authorized models or use the role defaults.
+
 ## [0.4.1] — 2026-11-30
 
 ### 变更 / Changed
@@ -180,7 +192,8 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
-[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.6...v0.4.0
 [0.3.6]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.5...v0.3.6

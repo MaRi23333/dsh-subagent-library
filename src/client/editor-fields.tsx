@@ -84,12 +84,234 @@ const notes: Record<NonNullable<StoredEntry['routeNote']>, string> = {
   'overlay-broken': '当前 profile 的路由无法读取，可重新设置或设为跟随主会话模型。',
 }
 
-export function RoleFields({ form, isNew, change, view, refs, jump, models, message }: {
+interface CatalogOption {
+  key: string
+  kind: 'inherit' | 'model'
+  provider: string
+  providerName: string
+  model: string
+  modelName: string
+  unlisted?: boolean
+}
+
+function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInherit, onManual }: {
+  provider: string
+  model: string
+  models: ModelProvider[]
+  readOnly: boolean
+  onSelect: (provider: string, model: string) => void
+  onInherit: () => void
+  onManual: () => void
+}): React.ReactElement {
+  const baseId = useId()
+  const labelId = `${baseId}-label`
+  const listboxId = `${baseId}-listbox`
+  const wrapperRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const listRef = useRef<HTMLUListElement>(null)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [activeIndex, setActiveIndex] = useState(0)
+
+  const cleanProvider = provider.trim()
+  const cleanModel = model.trim()
+  const inCatalog = Boolean(cleanProvider && cleanModel && models.some(g => g.id === cleanProvider && g.models.some(m => m.id === cleanModel)))
+  const groups = models.map(g => ({
+    id: g.id,
+    name: g.name,
+    models: g.models.map(m => ({ id: m.id, name: m.name, unlisted: false })),
+  }))
+  if (cleanProvider && cleanModel && !inCatalog) {
+    const existing = groups.find(g => g.id === cleanProvider)
+    if (existing) existing.models.unshift({ id: cleanModel, name: cleanModel, unlisted: true })
+    else groups.unshift({ id: cleanProvider, name: cleanProvider, models: [{ id: cleanModel, name: cleanModel, unlisted: true }] })
+  }
+
+  const routeKey = (p: string, m: string) => JSON.stringify([p, m])
+  const currentKey = cleanProvider && cleanModel ? routeKey(cleanProvider, cleanModel)
+    : cleanProvider || cleanModel ? '__partial__'
+    : '__inherit__'
+  const currentGroup = groups.find(g => g.id === cleanProvider)
+  const currentModel = currentGroup?.models.find(m => m.id === cleanModel)
+
+  const search = query.trim().toLowerCase()
+  const filteredGroups = groups.map(g => ({
+    ...g,
+    models: g.models.filter(m => !search || [g.id, g.name, m.id, m.name].some(s => s.toLowerCase().includes(search))),
+  })).filter(g => g.models.length > 0)
+
+  const flatOptions: CatalogOption[] = [
+    ...(!search ? [{
+      key: '__inherit__', kind: 'inherit' as const,
+      provider: '', providerName: '', model: '', modelName: '跟随主会话模型',
+    }] : []),
+    ...filteredGroups.flatMap(g => g.models.map(m => ({
+      key: routeKey(g.id, m.id), kind: 'model' as const,
+      provider: g.id, providerName: g.name, model: m.id, modelName: m.name, unlisted: m.unlisted,
+    }))),
+  ]
+
+  const clampedIndex = flatOptions.length ? Math.min(activeIndex, flatOptions.length - 1) : -1
+  const activeOption = clampedIndex >= 0 ? flatOptions[clampedIndex] : undefined
+
+  const openPicker = () => {
+    if (readOnly) return
+    setQuery('')
+    const allKeys = ['__inherit__', ...groups.flatMap(g => g.models.map(m => routeKey(g.id, m.id)))]
+    const idx = allKeys.indexOf(currentKey)
+    setActiveIndex(idx >= 0 ? idx : 0)
+    setOpen(true)
+    requestAnimationFrame(() => {
+      searchRef.current?.focus({ preventScroll: true })
+      listRef.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' })
+    })
+  }
+
+  const closePicker = (restoreFocus: boolean) => {
+    setOpen(false)
+    setQuery('')
+    if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }))
+  }
+
+  const pickOption = (opt: CatalogOption) => {
+    if (opt.kind === 'inherit') onInherit()
+    else onSelect(opt.provider, opt.model)
+    closePicker(true)
+  }
+
+  useEffect(() => { if (readOnly && open) setOpen(false) }, [readOnly, open])
+  useEffect(() => {
+    if (!open) return
+    const doc = wrapperRef.current?.ownerDocument ?? document
+    const onPointerDown = (event: PointerEvent) => {
+      if (!wrapperRef.current?.contains(event.target as Node)) setOpen(false)
+    }
+    doc.addEventListener('pointerdown', onPointerDown)
+    return () => doc.removeEventListener('pointerdown', onPointerDown)
+  }, [open])
+  useEffect(() => {
+    if (!open || clampedIndex < 0) return
+    listRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${clampedIndex}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [open, clampedIndex])
+
+  let optionCursor = !search ? 1 : 0
+
+  return <div style={{ ...S.field, gridColumn: '1 / -1' }}>
+    <div className="library-field-head">
+      <span id={labelId} style={{ ...S.fieldLabel, marginBottom: 0 }}>Provider 与模型</span>
+      {!readOnly && <Action action="manual-model-route" className="library-link" style={{ fontSize: 12 }}
+        onClick={() => { setOpen(false); onManual() }}>手动填写 ID</Action>}
+    </div>
+    <div ref={wrapperRef} className="library-combobox" onBlur={e => {
+      if (open && e.relatedTarget && !wrapperRef.current?.contains(e.relatedTarget as Node)) setOpen(false)
+    }}>
+      <button ref={triggerRef} type="button" className="library-combobox-trigger" data-field="model-route"
+        aria-labelledby={labelId} aria-haspopup="listbox" aria-expanded={open} disabled={readOnly}
+        onClick={() => open ? closePicker(false) : openPicker()}
+        onKeyDown={e => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            openPicker()
+          }
+        }}>
+        <span className="library-combobox-value">
+          {cleanProvider && cleanModel ? <>
+            <code className="library-combo-model">{cleanModel}</code>
+            {currentModel && currentModel.name !== cleanModel && <span className="library-combo-name">{currentModel.name}</span>}
+            <span className="library-combo-provider">{currentGroup && currentGroup.name !== cleanProvider ? `${currentGroup.name} (${cleanProvider})` : cleanProvider}</span>
+            {!inCatalog && <span className="library-combo-tag">未在当前目录</span>}
+          </> : cleanProvider || cleanModel ? <>
+            <code className="library-combo-model">{cleanProvider || '未填 Provider'} / {cleanModel || '未填模型'}</code>
+            <span className="library-combo-warn">路由不完整</span>
+          </> : <span className="library-combo-placeholder">跟随主会话（点击选择固定模型）</span>}
+        </span>
+        <span aria-hidden="true" className="library-combo-caret" style={{ transform: open ? 'rotate(180deg)' : undefined }}>▾</span>
+      </button>
+      {open && <div className="library-combobox-popover" onMouseDown={e => {
+        if (e.target !== searchRef.current) e.preventDefault()
+      }}>
+        <div className="library-combobox-search">
+          <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 5 5"/></svg>
+          <input ref={searchRef} role="combobox" aria-label="搜索模型或供应商" aria-expanded="true"
+            aria-controls={listboxId} aria-activedescendant={activeOption ? `${baseId}-opt-${clampedIndex}` : undefined}
+            data-field="model-search" value={query} autoComplete="off" spellCheck={false}
+            placeholder="搜索模型 ID、名称或供应商…"
+            onChange={e => { setQuery(e.target.value); setActiveIndex(0) }}
+            onKeyDown={e => {
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                closePicker(true)
+              } else if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setActiveIndex(i => flatOptions.length ? Math.min(flatOptions.length - 1, i + 1) : 0)
+              } else if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setActiveIndex(i => Math.max(0, i - 1))
+              } else if (e.key === 'Enter') {
+                e.preventDefault()
+                if (activeOption) pickOption(activeOption)
+              }
+            }} />
+          {query && <Action action="clear-model-search" tone="ghost" aria-label="清空搜索"
+            style={{ minHeight: 22, padding: '0 6px', fontSize: 12 }}
+            onMouseDown={e => e.preventDefault()} onClick={() => { setQuery(''); setActiveIndex(0); searchRef.current?.focus() }}>×</Action>}
+        </div>
+        <ul ref={listRef} id={listboxId} role="listbox" aria-labelledby={labelId} className="library-combobox-list">
+          {!search && <li id={`${baseId}-opt-0`} data-opt-idx={0} data-route="__inherit__" role="option"
+            className="library-combobox-option" aria-selected={currentKey === '__inherit__'}
+            data-active={clampedIndex === 0 || undefined}
+            onMouseEnter={() => setActiveIndex(0)} onMouseDown={e => e.preventDefault()}
+            onClick={() => pickOption(flatOptions[0]!)}>
+            <span className="library-combobox-option-main">
+              <span>跟随主会话模型</span>
+              <span className="library-combo-provider">派遣时与当前主会话保持一致</span>
+            </span>
+            {currentKey === '__inherit__' && <span className="library-opt-check" aria-hidden="true">✓</span>}
+          </li>}
+          {filteredGroups.map(g => <li key={g.id} role="presentation">
+            <div className="library-combobox-group">
+              <span>{g.name}</span>{g.name !== g.id && <code>{g.id}</code>}
+            </div>
+            <ul role="group" aria-label={g.name} style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+              {g.models.map(m => {
+                const idx = optionCursor++
+                const opt = flatOptions[idx]!
+                const selected = currentKey === opt.key
+                return <li key={opt.key} id={`${baseId}-opt-${idx}`} data-opt-idx={idx}
+                  data-route={`${g.id}/${m.id}`} role="option" className="library-combobox-option"
+                  aria-selected={selected} data-active={clampedIndex === idx || undefined}
+                  onMouseEnter={() => setActiveIndex(idx)} onMouseDown={e => e.preventDefault()}
+                  onClick={() => pickOption(opt)}>
+                  <span className="library-combobox-option-main">
+                    <code className="library-combo-model">{m.id}</code>
+                    {m.name !== m.id && <span className="library-combo-name">{m.name}</span>}
+                    {m.unlisted && <span className="library-combo-tag">未在当前目录</span>}
+                  </span>
+                  {selected && <span className="library-opt-check" aria-hidden="true">✓</span>}
+                </li>
+              })}
+            </ul>
+          </li>)}
+          {!flatOptions.length && <li role="presentation" className="library-combobox-empty">
+            <span>没有匹配的模型或供应商</span>
+            {!readOnly && <Action action="manual-from-empty" className="library-link" style={{ fontSize: 12 }}
+              onMouseDown={e => e.preventDefault()} onClick={() => { setOpen(false); onManual() }}>手动填写 Provider 与模型 ID</Action>}
+          </li>}
+        </ul>
+      </div>}
+    </div>
+  </div>
+}
+
+export function RoleFields({ form, isNew, change, view, refs, jump, models, disabled, message }: {
   form: RoleForm
   isNew: boolean
   change: (next: Form) => void
   view: LibraryView
   models?: ModelProvider[]
+  disabled?: boolean
   refs: RoleUsage[]
   jump: (ref: RoleUsage) => void
   message?: string
@@ -97,7 +319,7 @@ export function RoleFields({ form, isNew, change, view, refs, jump, models, mess
   const patch = (values: Partial<RoleForm>) => change({ ...form, ...values })
   const route = (field: 'provider' | 'model' | 'reasoningEffort' | 'maxTokens', value: string) => patch({ [field]: value, inherit: false })
   const saved = own(view.entries, form.id)
-  const routeReadOnly = !!view.routeWriteProblem
+  const routeReadOnly = Boolean(disabled || view.routeWriteProblem)
   const hasRoute = [form.provider, form.model, form.reasoningEffort, form.maxTokens].some(value => value.trim())
   const savedHasRoute = Boolean(saved && [saved.provider, saved.model, saved.reasoningEffort, saved.maxTokens].some(v => v !== undefined && String(v).trim()))
   const needsPin = form.routeNote === 'overlay-broken' || form.routeNote === 'foreign-ignored'
@@ -107,7 +329,11 @@ export function RoleFields({ form, isNew, change, view, refs, jump, models, mess
     : alreadyInherit ? '已跟随主会话模型'
     : hasRoute ? '改为跟随主会话模型'
     : '设为跟随主会话模型'
-  const clearRoute = (inherit: boolean) => patch({ inherit, provider: '', model: '', reasoningEffort: '', maxTokens: '' })
+  const [manualRoute, setManualRoute] = useState<boolean>()
+  const clearRoute = (inherit: boolean) => {
+    setManualRoute(undefined)
+    patch({ inherit, provider: '', model: '', reasoningEffort: '', maxTokens: '' })
+  }
   const advancedSummary = [
     form.subagentProvider.trim() && `传输层 ${form.subagentProvider.trim()}`,
     form.maxDepth.trim() && `深度 ${form.maxDepth.trim()}`,
@@ -120,33 +346,9 @@ export function RoleFields({ form, isNew, change, view, refs, jump, models, mess
   )
   const [advancedOpen, setAdvancedOpen] = useState(advancedAlert)
   useEffect(() => { if (advancedAlert) setAdvancedOpen(true) }, [advancedAlert])
-  const modelSearchId = useId()
-  const [manualRoute, setManualRoute] = useState<boolean>()
-  const partialRoute = Boolean(form.provider) !== Boolean(form.model)
+  const partialRoute = Boolean(form.provider.trim()) !== Boolean(form.model.trim())
   const hasModels = Boolean(models?.some(group => group.models.length > 0))
   const useManualRoute = !hasModels || (manualRoute ?? partialRoute)
-  const modelGroups = models?.map(group => ({ ...group, models: [...group.models] })) ?? []
-  if (form.provider && form.model && !modelGroups.some(group => group.id === form.provider && group.models.some(model => model.id === form.model))) {
-    const group = modelGroups.find(item => item.id === form.provider)
-    if (group) group.models.unshift({ id: form.model, name: '当前自定义模型' })
-    else modelGroups.unshift({ id: form.provider, name: form.provider, models: [{ id: form.model, name: '当前自定义模型' }] })
-  }
-  const modelRoutes = modelGroups.flatMap(group => group.models.map(model => ({
-    provider: group.id, model: model.id,
-  })))
-  const routeKey = (provider: string, model: string) => JSON.stringify([provider, model])
-  const currentRoute = form.provider && form.model ? routeKey(form.provider, form.model) : ''
-  const [modelQuery, setModelQuery] = useState('')
-  const search = modelQuery.trim().toLowerCase()
-  const filteredGroups = modelGroups.map(group => ({
-    ...group,
-    models: group.models.filter(model => !search || [group.id, group.name, model.id, model.name]
-      .some(value => value.toLowerCase().includes(search))),
-  })).filter(group => group.models.length > 0)
-  const currentGroup = modelGroups.find(group => group.id === form.provider)
-  const currentModel = currentGroup?.models.find(model => model.id === form.model)
-  const currentFilteredOut = currentModel && !filteredGroups.some(group => group.id === form.provider
-    && group.models.some(model => model.id === form.model))
   return <>
     {saved?.launchable === false && saved.enabled !== false && !saved.toolFilter && <div style={BANNER.warn}>
       <strong>{availability(saved)}</strong>{saved.reason && <span>{saved.reason}</span>}</div>}
@@ -157,40 +359,22 @@ export function RoleFields({ form, isNew, change, view, refs, jump, models, mess
         ? (form.routeNote ? notes[form.routeNote] : '模型与思考档位按当前 profile 保存；派遣时也可按需临时切换其他授权模型。')
         : '这里编辑角色的共享默认模型。全部留空后保存，共享默认将跟随主会话模型。共享路由变更后，绑定旧默认路由的 profile 需重新设置。')}</p></div>
     <div className="library-grid" style={S.grid}>
-      <div style={{ ...S.field, gridColumn: '1 / -1' }}>
-        {useManualRoute ? <>
-          <div className="library-grid" style={S.grid}>
-            <Field name="provider" label="Provider" value={form.provider} change={v => { setManualRoute(true); route('provider', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
-            <Field name="model" label="模型" value={form.model} change={v => { setManualRoute(true); route('model', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
-          </div>
-          {hasModels && !routeReadOnly && <Action action="catalog-model-route" className="library-link" onClick={() => setManualRoute(false)}>从模型列表选择</Action>}
-        </> : <>
-          <label htmlFor={modelSearchId} style={S.fieldLabel}>模型</label>
-          <input id={modelSearchId} value={modelQuery} onChange={event => setModelQuery(event.target.value)}
-            placeholder="搜索模型或供应商" style={S.input} autoComplete="off" disabled={routeReadOnly} />
-          <select aria-label="选择 Provider 和模型" data-field="model-route" value={currentRoute}
-            disabled={routeReadOnly || filteredGroups.length === 0}
-            onChange={event => {
-              const selected = modelRoutes.find(item => routeKey(item.provider, item.model) === event.target.value)
-              if (selected) patch({ provider: selected.provider, model: selected.model, inherit: false })
-            }} style={{ ...S.input, marginTop: 6 }}>
-            <option value="" disabled>选择 Provider 和模型</option>
-            {currentFilteredOut && <option value={currentRoute}>{currentModel.name} · {currentGroup?.name}</option>}
-            {filteredGroups.map(group => <optgroup key={group.id} label={group.name === group.id ? group.id : `${group.name} · ${group.id}`}>
-              {group.models.map(model => <option key={routeKey(group.id, model.id)} value={routeKey(group.id, model.id)}>
-                {model.name === model.id ? model.id : `${model.name} · ${model.id}`}
-                {group.id === form.provider && model.id === form.model ? ` · ${group.name}` : ''}
-              </option>)}
-            </optgroup>)}
-          </select>
-          {search && filteredGroups.length === 0 && <span role="status" style={S.hint}>没有匹配结果</span>}
-          {!routeReadOnly && <Action action="manual-model-route" className="library-link" onClick={() => setManualRoute(true)}>手动输入 Provider / 模型</Action>}
-        </>}
-      </div>
+      {useManualRoute ? <div style={{ ...S.field, gridColumn: '1 / -1' }}>
+        <div className="library-grid" style={S.grid}>
+          <Field name="provider" label="Provider" value={form.provider} change={v => { setManualRoute(true); route('provider', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
+          <Field name="model" label="模型" value={form.model} change={v => { setManualRoute(true); route('model', v) }} readOnly={routeReadOnly} placeholder="跟随主会话" />
+        </div>
+        {hasModels && !routeReadOnly && <div className="library-field-actions">
+          <Action action="catalog-model-route" className="library-link" style={{ fontSize: 12 }} onClick={() => setManualRoute(false)}>从模型目录选择</Action>
+        </div>}
+      </div> : <ModelRoutePicker provider={form.provider} model={form.model} models={models!} readOnly={routeReadOnly}
+        onSelect={(provider, model) => patch({ provider, model, inherit: false })}
+        onInherit={() => clearRoute(Boolean(view.profile))}
+        onManual={() => setManualRoute(true)} />}
       <Field name="reasoningEffort" label="思考档位" value={form.reasoningEffort} change={v => route('reasoningEffort', v)} readOnly={routeReadOnly} placeholder="例如 high" />
       <Field name="maxTokens" label="输出上限" value={form.maxTokens} change={v => route('maxTokens', v)} readOnly={routeReadOnly} min={1} placeholder="tokens" />
     </div>
-    {!routeReadOnly && <div>{view.profile
+    {!view.routeWriteProblem && <div>{view.profile
       ? <Action action="inherit" disabled={pendingInherit || alreadyInherit} onClick={() => clearRoute(true)}>{inheritLabel}</Action>
       : <Action action="clear-shared-route" disabled={!hasRoute} onClick={() => clearRoute(false)}>清空共享路由</Action>}</div>}
     <Field name="persona" label="角色人设" multiline value={form.persona} change={persona => patch({ persona })} placeholder="定义这个角色的工作方式、检查视角或边界约束" />

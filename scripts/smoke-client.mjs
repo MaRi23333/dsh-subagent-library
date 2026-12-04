@@ -43,9 +43,13 @@ const groups = [
 ]
 const session = { modelCatalog: async () => ({ ok: true, value: { groups } }) }
 const ctx = new Context()
+const remoteHandlers = new Map()
 class Remote extends Service {
   constructor(ctx) { super(ctx, 'remote') }
-  $on() { return () => {} }
+  $on(name, cb) {
+    remoteHandlers.set(name, cb)
+    return () => remoteHandlers.delete(name)
+  }
 }
 class Slots extends Service {
   constructor(ctx) { super(ctx, 'slots') }
@@ -74,8 +78,32 @@ assert.equal(icon.component({ size: 18, active: false }).props.width, 18)
 
 // Native routes can reject before the plugin sends JSON. Both settings actions
 // should give the owner the same explanation in that case.
-const { readView, readModels, writeView } = section.spec.inject()
+const { readView, readModels, subscribeModels, writeView } = section.spec.inject()
 assert.deepEqual(await readModels(), groups)
+let modelRefreshes = 0
+const stopModels = subscribeModels(() => { modelRefreshes++ })
+remoteHandlers.get('llm/adapters-updated')?.()
+assert.equal(modelRefreshes, 1, 'adapter updates must notify active settings subscribers')
+stopModels()
+remoteHandlers.get('llm/adapters-updated')?.()
+assert.equal(modelRefreshes, 1, 'unsubscribed listener must not fire')
+session.modelCatalog = async () => ({
+  ok: true,
+  value: {
+    groups: [
+      { id: '__proto__', name: 'Poison', models: [{ id: 'bad', name: 'Bad' }] },
+      { id: ' provider-a ', name: 'Provider A', models: [
+        { id: 'constructor', name: 'Poison Model' },
+        { id: ' m1 ', name: 'Model 1' },
+        { id: 'm1', name: 'Duplicate Model 1' },
+      ] },
+      { id: 'provider-a', name: 'Duplicate Group', models: [{ id: 'm2', name: 'Model 2' }] },
+    ],
+  },
+})
+assert.deepEqual(await readModels(), [
+  { id: 'provider-a', name: 'Provider A', models: [{ id: 'm1', name: 'Model 1' }, { id: 'm2', name: 'Model 2' }] },
+], 'catalog sanitization must reject prototype keys, trim IDs, and deduplicate groups/models')
 session.modelCatalog = async () => ({ ok: false })
 assert.equal(await readModels(), undefined, 'catalog errors should leave manual entry available')
 await sessionFiber.dispose()

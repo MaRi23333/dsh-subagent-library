@@ -152,7 +152,7 @@ function checkArguments(args: unknown, keys: readonly string[]): void {
 function modelOverride(args: { provider?: string, model?: string, reasoning_effort?: string }): ModelOverride | undefined {
   const { provider, model, reasoning_effort } = args
   if (provider === undefined && model === undefined && reasoning_effort === undefined) return undefined
-  if (!provider?.trim() || !model?.trim()) throw new Error('A model override requires both a non-empty provider and model. Omit all three model fields to use the role default.')
+  if (!provider?.trim() || !model?.trim()) throw new Error('A model or reasoning_effort override requires both non-empty provider and model (call list_subagent_models if available to look up exact IDs), or omit provider, model, and reasoning_effort to use the role default.')
   if (reasoning_effort !== undefined && !reasoning_effort.trim()) throw new Error('Provide a non-empty reasoning_effort or omit it for the selected model default.')
   // An own undefined value explicitly clears even a compatible parent's effort in startActivation.
   return { provider, model, reasoningEffort: reasoning_effort }
@@ -267,7 +267,7 @@ export function registerLibraryTools<L extends DispatchLibrary>(
 
   ctx.tools.register(defineTool({
     name: 'list_subagents',
-    description: 'List saved roles or groups. Use group_id to see exact slot keys, roles, default assignments and availability.',
+    description: 'List saved subagent roles or groups (with descriptions, configured models/efforts, and availability). Call before delegating to find a matching role or inspect group_id slots.',
     parameters: {
       kind: { type: 'string', enum: ['roles', 'groups'], description: 'Omit for roles. Use groups to browse saved groups.' },
       group_id: { type: 'string', description: 'Inspect one group. Implies groups.' },
@@ -282,16 +282,16 @@ export function registerLibraryTools<L extends DispatchLibrary>(
 
   ctx.tools.register(defineTool({
     name: 'delegate',
-    description: 'Start one member by library_id or by group_id and exact slot. For independent tasks, issue separate delegate calls in the same response. Use each returned name to address that member. Omit model fields to use the role default. Select an authorized model only when the task calls for it.',
+    description: 'Start a saved role (by library_id) or group member (by group_id and exact slot). Prefer saved roles/groups over ad-hoc subagent tools when one fits. For independent tasks, issue separate delegate calls in the same response and address each member by its returned name. Omit provider, model, and reasoning_effort to use the role’s saved model and effort; pass an authorized provider and model pair only when overriding for this call.',
     parameters: {
       library_id: { type: 'string', description: 'Role ID for a direct start. Omit when selecting a group slot.' },
       group_id: { type: 'string', description: 'Group containing the selected slot. Requires slot.' },
       slot: { type: 'string', description: 'One exact slot key in group_id. Its saved assignment is included.' },
       prompt: { type: 'string', required: true, description: 'Task and context for this member.' },
       description: { type: 'string', description: 'Optional short display label.' },
-      provider: { type: 'string', description: 'LLM provider for this start. Requires model. Use list_subagent_models if available to discover authorized choices.' },
-      model: { type: 'string', description: 'Exact model ID for this start. Requires provider.' },
-      reasoning_effort: { type: 'string', description: 'Effort for the selected provider and model. Omit for that model’s default.' },
+      provider: { type: 'string', description: 'LLM provider ID for an explicit override; must be paired with model. Call list_subagent_models if available to check exact authorized IDs, or omit to use the role default.' },
+      model: { type: 'string', description: 'Exact model ID for an explicit override; must be paired with provider, or omit to use the role default.' },
+      reasoning_effort: { type: 'string', description: 'Effort for an explicit override; requires both provider and model. Omit all three model fields to use the role’s saved default.' },
     },
     output: { schema: { type: 'object', additionalProperties: false, properties: {
       kind: { type: 'string', required: true }, library_id: { type: 'string', required: true },
@@ -379,7 +379,7 @@ export function registerLibraryTools<L extends DispatchLibrary>(
   ctx.systemPrompt.section({
     name: 'subagent-library', order: 116.6,
     text: context => ctx.tools.get('list_subagents', context.scope) === undefined ? ''
-      : 'Use native subagent tools for ad hoc work. Browse saved roles and groups with list_subagents. You can delegate independent assignments in parallel, one call per member.',
+      : 'Before delegating work, call `list_subagents` to check saved roles and groups, and prefer `delegate` over ad-hoc `subagent` or `fork` tools whenever a saved role or group fits (or when the user names one). Saved roles already configure their own persona, model, and reasoning effort — omit `provider`, `model`, and `reasoning_effort` on `delegate` unless overriding them for this call. Any explicit model or `reasoning_effort` override (on `delegate` or native subagent tools) requires non-empty `provider` and `model` together; call `list_subagent_models` (if available) first to look up exact authorized IDs instead of guessing. Independent `delegate` calls can run in parallel in the same turn.',
   })
   ctx.get('commands')?.register({
     name: 'subagent', description: 'Browse saved roles, groups and group slots.',

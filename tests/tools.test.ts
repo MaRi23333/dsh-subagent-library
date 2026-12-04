@@ -321,7 +321,7 @@ test('explicit model selection requires two non-empty route IDs and an optional 
     { ...parentRoute, provider: ' ' },
     { ...parentRoute, model: '' },
   ]) {
-    await assert.rejects(() => delegate.execute({ library_id: 'author', prompt: 'task', ...fields }, EXEC), /provider.*model/i)
+    await assert.rejects(() => delegate.execute({ library_id: 'author', prompt: 'task', ...fields }, EXEC), /provider.*model.*list_subagent_models/i)
   }
   for (const reasoning_effort of ['', ' \t ']) {
     await assert.rejects(
@@ -881,7 +881,9 @@ test('catalog edits, policy changes, direct and slot starts and command queries 
     system: section({ scope: AGENT }), tools: [...host.tools.values()].map(t => [t.name, t.description, t.parameters]), history,
   })
   const initial = serialize()
-  assert.match(initial, /Use native subagent tools for ad hoc work/)
+  assert.match(initial, /Before delegating work, call `list_subagents`/)
+  assert.match(initial, /prefer `delegate` over ad-hoc `subagent` or `fork`/)
+  assert.match(initial, /requires non-empty `provider` and `model` together; call `list_subagent_models`/)
   assert.deepEqual([...host.tools.keys()], ['list_subagents', 'delegate'])
   const command = host.command.get('subagent')!
   const result = await command({ rawInput: ' groups pair', ...EXEC })

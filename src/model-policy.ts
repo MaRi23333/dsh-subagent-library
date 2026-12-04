@@ -54,10 +54,10 @@ export function assertSessionModelAllowed(ctx: Context, parent: Parent, route: M
     const requested = parent.session.requestHeader?.()?.config
     const current = requested === undefined ? parent.options : requested
     if (provider === current?.provider && model === current.model) return
-    throw new Error(`${denied} Explicit overrides are limited to the current parent model. In the Subagent model selection page, select the allowed models, save, and start a new parent session.`)
+    throw new Error(`${denied} Explicit overrides are limited to the current parent model, or omit provider, model, and reasoning_effort to use the role's saved model. In the Subagent model selection page, select the allowed models, save, and start a new parent session.`)
   }
   if (!isPolicy(policy)) throw unavailable()
   if (!policy.some(allowed => allowed.provider === provider && allowed.model === model)) {
-    throw new Error(`${denied} Check list_subagent_models if available, or select the model in Subagent model selection, save, and start a new parent session.`)
+    throw new Error(`${denied} Omit provider, model, and reasoning_effort to use the role's saved model, or check list_subagent_models for authorized IDs (configure allowed models in Subagent model selection, save, and start a new parent session).`)
   }
 }

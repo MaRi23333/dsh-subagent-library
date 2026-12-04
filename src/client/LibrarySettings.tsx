@@ -9,7 +9,8 @@ import { BANNER, S, SETTINGS_CSS } from './settings-theme.ts'
 
 export interface LibrarySettingsInjected {
   readView: () => Promise<LibraryView>
-  readModels: () => Promise<ModelProvider[] | undefined>
+  readModels?: () => Promise<ModelProvider[] | undefined>
+  subscribeModels?: (fn: () => void) => () => void
   writeView: (write: LibraryWrite) => Promise<LibraryWriteResult>
   subscribeRefresh: (fn: (revision?: number) => void) => () => void
 }
@@ -53,7 +54,7 @@ function CompareForm({ form }: { form?: Form }): React.ReactElement {
   return <dl>{rows.map(([name, value], i) => <div key={i}><dt>{name}</dt><dd>{value || '—'}</dd></div>)}</dl>
 }
 
-export function LibrarySettings({ readView, readModels, writeView, subscribeRefresh }: LibrarySettingsProps): React.ReactElement {
+export function LibrarySettings({ readView, readModels, subscribeModels, writeView, subscribeRefresh }: LibrarySettingsProps): React.ReactElement {
   const scope = useId()
   const root = useRef<HTMLDivElement>(null)
   const [view, setView] = useState<LibraryView | null>(null)
@@ -70,6 +71,13 @@ export function LibrarySettings({ readView, readModels, writeView, subscribeRefr
   const pendingRefresh = useRef(false)
   const readNumber = useRef(0)
   const modelReadNumber = useRef(0)
+  const loadModels = useCallback(() => {
+    if (!readModels) return
+    const modelRequest = ++modelReadNumber.current
+    void readModels().then(catalog => {
+      if (active.current && modelRequest === modelReadNumber.current && catalog !== undefined) setModels(catalog)
+    })
+  }, [readModels])
   const load = useCallback(async (manual = false) => {
     if (writing.current) { pendingRefresh.current = true; return }
     const request = ++readNumber.current
@@ -77,10 +85,7 @@ export function LibrarySettings({ readView, readModels, writeView, subscribeRefr
       const latest = await readView()
       if (!active.current || request !== readNumber.current) return
       setView(latest)
-      const modelRequest = ++modelReadNumber.current
-      void readModels().then(catalog => {
-        if (active.current && modelRequest === modelReadNumber.current && catalog) setModels(catalog)
-      })
+      loadModels()
       setDrafts(rows => {
         if (!Object.values(rows).some(row => row.awaitingCurrent)) return rows
         return Object.fromEntries(Object.entries(rows).map(([id, row]) =>
@@ -90,13 +95,14 @@ export function LibrarySettings({ readView, readModels, writeView, subscribeRefr
     } catch (error) {
       if (active.current && request === readNumber.current) setNotice({ text: String(error), error: true })
     }
-  }, [readModels, readView])
+  }, [loadModels, readView])
   useEffect(() => {
     active.current = true
     void load()
     const unsubscribe = subscribeRefresh(() => { void load() })
-    return () => { active.current = false; readNumber.current++; modelReadNumber.current++; unsubscribe() }
-  }, [load, subscribeRefresh])
+    const unsubscribeModels = subscribeModels?.(() => { loadModels() })
+    return () => { active.current = false; readNumber.current++; modelReadNumber.current++; unsubscribe(); unsubscribeModels?.() }
+  }, [load, loadModels, subscribeModels, subscribeRefresh])
 
   const keyFor = (kind: Tab, id: string) => kind + '/' + id
   const key = (id: string) => keyFor(tab, id)
@@ -347,7 +353,7 @@ export function LibrarySettings({ readView, readModels, writeView, subscribeRefr
                 <References refs={draft.references} view={view} jump={jump} title="无法删除，以下编队成员还在使用这个角色" />
                 <span>请给这些成员更换角色，或将他们移出编队后再删除。</span></div>
                 : form.kind === 'roles' && draft.message && <div role="alert" style={BANNER.warn}>{draft.message}</div>}
-              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump, models }} message={draft.message} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
+              {form.kind === 'roles' ? <RoleFields {...{ form, isNew, change, view, refs, jump, models }} disabled={readonly} message={draft.message} /> : <GroupFields {...{ form, isNew, change, view }} message={draft.message} />}
               <div style={S.actions}>{!isNew && current && <Action action="delete" tone="danger" disabled={stale} onClick={() => remove(id, draft)}>删除{label}</Action>}
                 <span style={S.spacer} />
                 {(dirty || stale) && <Action action="revert" tone="ghost" onClick={() => {

@@ -162,6 +162,14 @@ export const parseView = (value: WireView): LibraryView => ({
   ...(value.routeWriteProblem && { routeWriteProblem: value.routeWriteProblem }),
 })
 
+const RESERVED_IDS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function cleanId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed && !RESERVED_IDS.has(trimmed) ? trimmed : undefined
+}
+
 /** Read the same host-generation model catalogue used by native selectors. */
 async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | undefined> {
   try {
@@ -173,19 +181,29 @@ async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | u
     if (typeof session?.modelCatalog !== 'function') return undefined
     const result = await session.modelCatalog()
     if (!result.ok || !Array.isArray(result.value?.groups)) return undefined
-    return result.value.groups.flatMap((candidate): ModelProvider[] => {
-      if (typeof candidate !== 'object' || candidate === null) return []
+    const byGroup = new Map<string, { id: string; name: string; seen: Set<string>; models: ModelProvider['models'] }>()
+    for (const candidate of result.value.groups) {
+      if (typeof candidate !== 'object' || candidate === null) continue
       const group = candidate as { id?: unknown; name?: unknown; models?: unknown }
-      if (typeof group.id !== 'string' || !group.id || !Array.isArray(group.models)) return []
-      const models = group.models.flatMap((candidate): ModelProvider['models'] => {
-        if (typeof candidate !== 'object' || candidate === null) return []
-        const model = candidate as { id?: unknown; name?: unknown }
-        return typeof model.id === 'string' && model.id
-          ? [{ id: model.id, name: typeof model.name === 'string' && model.name ? model.name : model.id }]
-          : []
-      })
-      return [{ id: group.id, name: typeof group.name === 'string' && group.name ? group.name : group.id, models }]
-    })
+      const groupId = cleanId(group.id)
+      if (!groupId || !Array.isArray(group.models)) continue
+      const groupName = typeof group.name === 'string' && group.name.trim() ? group.name.trim() : groupId
+      let bucket = byGroup.get(groupId)
+      if (!bucket) {
+        bucket = { id: groupId, name: groupName, seen: new Set(), models: [] }
+        byGroup.set(groupId, bucket)
+      }
+      for (const item of group.models) {
+        if (typeof item !== 'object' || item === null) continue
+        const model = item as { id?: unknown; name?: unknown }
+        const modelId = cleanId(model.id)
+        if (!modelId || bucket.seen.has(modelId)) continue
+        bucket.seen.add(modelId)
+        const modelName = typeof model.name === 'string' && model.name.trim() ? model.name.trim() : modelId
+        bucket.models.push({ id: modelId, name: modelName })
+      }
+    }
+    return [...byGroup.values()].map(({ id, name, models }) => ({ id, name, models }))
   } catch {
     return undefined
   }
@@ -265,13 +283,28 @@ export function apply(ctx: ClientContext): void {
     if (ns === NS) refresh(revision)
   }), 'subagent-library: settings invalidation')
 
+  const modelListeners = new Set<() => void>()
+  const subscribeModels = (fn: () => void): (() => void) => {
+    modelListeners.add(fn)
+    return () => { modelListeners.delete(fn) }
+  }
+  ctx.effect(() => ctx.remote.$on('llm/adapters-updated', () => {
+    for (const fn of modelListeners) {
+      try {
+        fn()
+      } catch {
+        // one stale subscriber must not break the others
+      }
+    }
+  }), 'subagent-library: model catalog invalidation')
+
   // ── settings section card ──────────────────────────────────────────────────
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: NS,
     order: 40,
     label: () => '子代理库',
-    inject: (): LibrarySettingsInjected => ({ readView, readModels, writeView, subscribeRefresh }),
+    inject: (): LibrarySettingsInjected => ({ readView, readModels, subscribeModels, writeView, subscribeRefresh }),
   }, LibrarySettings))
 
   registerSettingsNavIcon(ctx)
