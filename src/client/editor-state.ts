@@ -114,7 +114,11 @@ export function rebase(draft: Draft, current: Form | undefined): Draft {
   const base = draft.base
   const changes = Object.fromEntries(Object.entries(draft.form).filter(([key, value]) =>
     !equal(value, Reflect.get(base, key))))
-  const form = { ...current, ...changes }
+  if (draft.form.kind === 'roles' && base.kind === 'roles' && ('provider' in changes || 'model' in changes)) {
+    changes.provider = draft.form.provider
+    changes.model = draft.form.model
+  }
+  const form = { ...current, ...changes } as Form
   if (form.kind === 'roles' && form.inherit) {
     return { base: current, form: { ...form, provider: '', model: '', reasoningEffort: '', maxTokens: '' } }
   }
@@ -134,8 +138,17 @@ export function validate(form: Form, view: LibraryView, isNew: boolean, base?: F
   if (isNew && serverForm(view, form.kind, id)) return '此 ID 已存在，请换一个。'
   if (!form.description.trim()) return '请填写描述。'
   if (form.kind === 'roles') {
+    const hasProvider = Boolean(form.provider.trim())
+    const hasModel = Boolean(form.model.trim())
+    const samePartialBase = base?.kind === 'roles'
+      && base.provider.trim() === form.provider.trim()
+      && base.model.trim() === form.model.trim()
+    if (hasProvider !== hasModel && !samePartialBase) {
+      return 'Provider 和模型须同时填写，或同时留空以跟随主会话模型。'
+    }
     for (const [value, min, label] of [[form.maxDepth, 0, '深度上限'], [form.maxTokens, 1, '输出上限']] as const) {
-      if (value && (!Number.isSafeInteger(Number(value)) || Number(value) < min)) return `${label}需为 ≥${min} 的整数。`
+      const trimmed = value.trim()
+      if (trimmed && (!Number.isSafeInteger(Number(trimmed)) || Number(trimmed) < min)) return `${label}需为 ≥${min} 的整数。`
     }
     return
   }
@@ -149,11 +162,12 @@ export function validate(form: Form, view: LibraryView, isNew: boolean, base?: F
 }
 
 function routeFields(form: RoleForm): RouteFields {
+  const maxTokens = form.maxTokens.trim()
   return {
     ...(form.provider.trim() && { provider: form.provider.trim() }),
     ...(form.model.trim() && { model: form.model.trim() }),
     ...(form.reasoningEffort.trim() && { reasoningEffort: form.reasoningEffort.trim() }),
-    ...(form.maxTokens && { maxTokens: Number(form.maxTokens) }),
+    ...(maxTokens && { maxTokens: Number(maxTokens) }),
   }
 }
 
@@ -176,12 +190,13 @@ export function saveWrite(draft: Draft, view: LibraryView): LibraryWrite {
   const fields = routeFields(form)
   const previous = base?.kind === 'roles' ? routeFields(base) : {}
   const routeChanged = form.inherit || !equal(fields, previous)
+  const maxDepth = form.maxDepth.trim()
   return {
     op: 'save-entry', id, expectedHash,
     entry: { ...common, ...(form.persona && { persona: form.persona }),
       ...(!base && form.filter && !form.clearToolFilter && { toolFilter: form.filter }),
       ...(form.subagentProvider.trim() && { subagentProvider: form.subagentProvider.trim() }),
-      ...(form.maxDepth && { maxDepth: Number(form.maxDepth) }) },
+      ...(maxDepth && { maxDepth: Number(maxDepth) }) },
     ...(routeChanged && { route: form.inherit || !Object.keys(fields).length ? { inherit: true as const } : fields }),
     ...(form.clearToolFilter && { clearToolFilter: true }),
   }

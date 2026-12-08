@@ -11,12 +11,13 @@ export function Action({ action, tone = 'button', children, ...props }: React.Bu
   return <button {...props} type="button" data-action={action} data-tone={tone} style={{ ...S[tone], ...props.style }}>{children}</button>
 }
 
-function Field({ label, name, value, change, multiline, hint, describedBy, ...props }: {
+function Field({ label, name, value, change, multiline, prose, hint, describedBy, ...props }: {
   label: string
   name: string
   value: string
   change?: (value: string) => void
   multiline?: boolean
+  prose?: boolean
   hint?: string
   describedBy?: string
   placeholder?: string
@@ -32,7 +33,7 @@ function Field({ label, name, value, change, multiline, hint, describedBy, ...pr
           rows={name === 'persona' ? 5 : name === 'instructions' ? 3 : name === 'assignment' ? 1 : 2}
           placeholder={props.placeholder} onChange={e => change?.(e.target.value)} style={S.prose} />
       : <input {...props} id={id} aria-describedby={description} data-field={name} type={props.min === undefined ? 'text' : 'number'} value={value}
-          onChange={e => change?.(e.target.value)} style={S.input} />}
+          onChange={e => change?.(e.target.value)} style={prose ? S.textInput : S.input} />}
     {hint && <span id={hintId} className="library-field-note" style={S.hint}>{hint}</span>}
   </div>
 }
@@ -65,12 +66,12 @@ export function availability(role: StoredEntry | undefined): string {
   return ''
 }
 
-export function memberState(view: LibraryView, form: GroupForm, member: GroupForm['members'][number]): string {
+export function memberState(view: LibraryView, form: GroupForm, member: GroupForm['members'][number], isNew = false): string {
   if (!form.enabled) return '编队已停用'
   if (!member.role) return ''
   const reason = availability(own(view.entries, member.role))
   if (reason) return reason
-  const saved = own(view.groups, form.id)
+  const saved = isNew ? undefined : own(view.groups, form.id)
   if (saved && saved.enabled !== false && saved.members.some(m =>
     m.slot === member.slot && m.role === member.role && m.launchable === false)) return '暂时无法派遣'
   return ''
@@ -110,6 +111,7 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
   const triggerRef = useRef<HTMLButtonElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLUListElement>(null)
+  const scrollOnMove = useRef(false)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -191,7 +193,8 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
     return () => doc.removeEventListener('pointerdown', onPointerDown)
   }, [open])
   useEffect(() => {
-    if (!open || clampedIndex < 0) return
+    if (!open || clampedIndex < 0 || !scrollOnMove.current) return
+    scrollOnMove.current = false
     listRef.current?.querySelector<HTMLElement>(`[data-opt-idx="${clampedIndex}"]`)?.scrollIntoView({ block: 'nearest' })
   }, [open, clampedIndex])
 
@@ -205,6 +208,13 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
     </div>
     <div ref={wrapperRef} className="library-combobox" onBlur={e => {
       if (open && e.relatedTarget && !wrapperRef.current?.contains(e.relatedTarget as Node)) setOpen(false)
+    }} onKeyDown={e => {
+      if (!open || e.key !== 'Escape') return
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.nativeEvent.stopPropagation()
+      closePicker(true)
     }}>
       <button ref={triggerRef} type="button" className="library-combobox-trigger" data-field="model-route"
         aria-labelledby={labelId} aria-haspopup="listbox" aria-expanded={open} disabled={readOnly}
@@ -239,15 +249,14 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
             placeholder="搜索模型 ID、名称或供应商…"
             onChange={e => { setQuery(e.target.value); setActiveIndex(0) }}
             onKeyDown={e => {
-              if (e.key === 'Escape') {
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return
+              if (e.key === 'ArrowDown') {
                 e.preventDefault()
-                e.stopPropagation()
-                closePicker(true)
-              } else if (e.key === 'ArrowDown') {
-                e.preventDefault()
+                scrollOnMove.current = true
                 setActiveIndex(i => flatOptions.length ? Math.min(flatOptions.length - 1, i + 1) : 0)
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault()
+                scrollOnMove.current = true
                 setActiveIndex(i => Math.max(0, i - 1))
               } else if (e.key === 'Enter') {
                 e.preventDefault()
@@ -262,7 +271,7 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
           {!search && <li id={`${baseId}-opt-0`} data-opt-idx={0} data-route="__inherit__" role="option"
             className="library-combobox-option" aria-selected={currentKey === '__inherit__'}
             data-active={clampedIndex === 0 || undefined}
-            onMouseEnter={() => setActiveIndex(0)} onMouseDown={e => e.preventDefault()}
+            onMouseEnter={() => { scrollOnMove.current = false; setActiveIndex(0) }} onMouseDown={e => e.preventDefault()}
             onClick={() => pickOption(flatOptions[0]!)}>
             <span className="library-combobox-option-main">
               <span>跟随主会话模型</span>
@@ -282,7 +291,7 @@ function ModelRoutePicker({ provider, model, models, readOnly, onSelect, onInher
                 return <li key={opt.key} id={`${baseId}-opt-${idx}`} data-opt-idx={idx}
                   data-route={`${g.id}/${m.id}`} role="option" className="library-combobox-option"
                   aria-selected={selected} data-active={clampedIndex === idx || undefined}
-                  onMouseEnter={() => setActiveIndex(idx)} onMouseDown={e => e.preventDefault()}
+                  onMouseEnter={() => { scrollOnMove.current = false; setActiveIndex(idx) }} onMouseDown={e => e.preventDefault()}
                   onClick={() => pickOption(opt)}>
                   <span className="library-combobox-option-main">
                     <code className="library-combo-model">{m.id}</code>
@@ -318,7 +327,7 @@ export function RoleFields({ form, isNew, change, view, refs, jump, models, disa
 }): React.ReactElement {
   const patch = (values: Partial<RoleForm>) => change({ ...form, ...values })
   const route = (field: 'provider' | 'model' | 'reasoningEffort' | 'maxTokens', value: string) => patch({ [field]: value, inherit: false })
-  const saved = own(view.entries, form.id)
+  const saved = isNew ? undefined : own(view.entries, form.id)
   const routeReadOnly = Boolean(disabled || view.routeWriteProblem)
   const hasRoute = [form.provider, form.model, form.reasoningEffort, form.maxTokens].some(value => value.trim())
   const savedHasRoute = Boolean(saved && [saved.provider, saved.model, saved.reasoningEffort, saved.maxTokens].some(v => v !== undefined && String(v).trim()))
@@ -449,7 +458,7 @@ function RoleIdCopy({ id }: { id: string }): React.ReactElement {
 
   return <>
     <div className="library-field-actions">
-      <Action action="copy-role-id" className="library-link" aria-label="复制角色 ID" onClick={copy}>复制 ID</Action>
+      <Action action="copy-role-id" className="library-link" aria-label={`复制角色 ID ${id}`} onClick={copy}>复制 ID</Action>
       <span style={S.hint} role="status">{status === 'copied' ? '已复制' : status === 'manual' ? '请手动复制下方 ID' : ''}</span>
     </div>
     {status === 'manual' && <input ref={selectId} data-field="role-id" aria-label="角色 ID" style={S.input}
@@ -492,7 +501,7 @@ export function GroupFields({ form, isNew, change, view, message }: {
       {message && <strong role="alert">{message}</strong>}
     </div>
     <div className="library-grid" style={S.grid}>
-      <Field name="name" label="编队名称" value={form.name} change={name => patch({ name })} placeholder="留空时使用编队 ID" />
+      <Field name="name" label="编队名称" prose value={form.name} change={name => patch({ name })} placeholder="留空时使用编队 ID" />
       <Field name="id" label="编队 ID" value={form.id} change={id => patch({ id })} describedBy={isNew ? rulesId : undefined} readOnly={!isNew} placeholder="change-review" />
     </div>
     <Field name="description" label="编队描述" multiline value={form.description} change={description => patch({ description })} />
@@ -503,7 +512,7 @@ export function GroupFields({ form, isNew, change, view, message }: {
     {!form.members.length && <div style={S.empty}>添加至少一名成员。</div>}
     <ol className="library-members" ref={list}>{form.members.map((member, i) => {
       const role = own(view.entries, member.role)
-      const state = memberState(view, form, member)
+      const state = memberState(view, form, member, isNew)
       const slotId = `${id}-slot-${i}`
       const error = (member.slot || member.role) && slotErrors[i]
       const errorId = `${slotId}-error`

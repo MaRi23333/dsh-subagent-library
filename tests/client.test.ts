@@ -5,8 +5,8 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { parseView } from '../src/client/index.tsx'
-import { freshDraft, rebase, saveWrite, serverForm, sortByEnabled, suggestSlot } from '../src/client/editor-state.ts'
+import { API_PATH, parseView, readSettingsBody } from '../src/client/index.tsx'
+import { freshDraft, rebase, saveWrite, serverForm, sortByEnabled, suggestSlot, validate } from '../src/client/editor-state.ts'
 
 test('parseView maps legacyCount — the migration banner depends on it', () => {
   const view = parseView({
@@ -149,4 +149,65 @@ test('suggestSlot derives an unused member code from a role ID and respects the 
 test('sortByEnabled keeps enabled items before disabled items in stable order', () => {
   const sorted = sortByEnabled(['a', 'b', 'c', 'd'], id => id === 'b' || id === 'd')
   assert.deepEqual(sorted, ['b', 'd', 'a', 'c'])
+})
+
+test('client API_PATH is document-relative and readSettingsBody tolerates non-JSON or broken error pages', async () => {
+  assert.equal(API_PATH, 'subagent-library/api')
+  assert.deepEqual(await readSettingsBody(new Response('<html>502</html>', { status: 502, headers: { 'content-type': 'text/html' } })), {})
+  assert.deepEqual(await readSettingsBody(new Response('not json', { status: 500, headers: { 'content-type': 'application/json' } })), {})
+  assert.deepEqual(await readSettingsBody(new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })), {})
+  assert.deepEqual(await readSettingsBody(new Response('', { status: 401 })), { error: 'unauthorized' })
+})
+
+test('validate rejects partial routes and whitespace numeric values do not become zero', () => {
+  const view = parseView({ profile: 'desktop', hash: 'h1', entries: {
+    legacy: { description: 'old partial', model: 'legacy-only' },
+  } })
+  const fresh = freshDraft(view, 'roles', '@new')
+  assert.equal(fresh.form.kind, 'roles')
+  if (fresh.form.kind !== 'roles') return
+
+  assert.match(
+    validate({ ...fresh.form, id: 'partial', description: 'desc', provider: 'openai', model: '' }, view, true) ?? '',
+    /Provider 和模型须同时填写/,
+  )
+  assert.equal(
+    validate({ ...fresh.form, id: 'spaces', description: 'desc', maxDepth: '   ', maxTokens: '  ' }, view, true),
+    undefined,
+  )
+  const spaceWrite = saveWrite({
+    ...fresh,
+    form: { ...fresh.form, id: 'spaces', description: 'desc', maxDepth: '   ', maxTokens: '  ' },
+  }, view)
+  assert.equal(spaceWrite.op, 'save-entry')
+  if (spaceWrite.op === 'save-entry') {
+    assert.equal(spaceWrite.entry.maxDepth, undefined)
+    assert.equal(spaceWrite.route, undefined)
+  }
+
+  // Untouched legacy partial route can still be toggled/described without forcing a route edit.
+  const legacyDraft = freshDraft(view, 'roles', 'legacy')
+  assert.equal(validate({ ...legacyDraft.form, enabled: false }, view, false, legacyDraft.base), undefined)
+})
+
+test('rebase keeps (provider, model) atomic when merging a 409 conflict', () => {
+  const old = parseView({ profile: 'desktop', hash: 'old', entries: {
+    worker: { description: 'old', provider: 'openai', model: 'gpt-4o' },
+  } })
+  const updated = parseView({ profile: 'desktop', hash: 'new', entries: {
+    worker: { description: 'remote desc', provider: 'anthropic', model: 'claude-3-7' },
+  } })
+  const draft = freshDraft(old, 'roles', 'worker')
+  assert.equal(draft.form.kind, 'roles')
+  if (draft.form.kind !== 'roles') return
+
+  const kept = rebase(
+    { ...draft, form: { ...draft.form, model: 'gpt-4.1' } },
+    serverForm(updated, 'roles', 'worker'),
+  )
+  assert.equal(kept.form.kind, 'roles')
+  if (kept.form.kind !== 'roles') return
+  assert.equal(kept.form.description, 'remote desc')
+  assert.equal(kept.form.provider, 'openai', 'must not splice remote provider with local model')
+  assert.equal(kept.form.model, 'gpt-4.1')
 })

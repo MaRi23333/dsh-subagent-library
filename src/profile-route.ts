@@ -26,6 +26,9 @@ import {
   type Entry,
   type FsPort,
   nodeFsPort,
+  unlinkWithRetry,
+  validateEntryId,
+  WIN_RETRY_DELAYS,
 } from './roster.ts'
 
 /** Route fields that name an LLM, not the subagent transport. */
@@ -311,11 +314,11 @@ async function atomicWrite(
       await fsp.rename(temp, target)
       return
     } catch (error) {
-      if (attempt >= 2) {
-        await fsp.unlink(temp).catch(() => { /* best-effort cleanup */ })
+      if (attempt >= WIN_RETRY_DELAYS.length) {
+        await unlinkWithRetry(temp, fsp, delay).catch(() => { /* best-effort cleanup */ })
         throw error
       }
-      await delay(50 * 3 ** attempt)
+      await delay(WIN_RETRY_DELAYS[attempt]!)
     }
   }
 }
@@ -371,12 +374,7 @@ export async function writeRouteOverlay(
 ): Promise<void> {
   const dir = overlayDirectory(rosterDir, profile)
   await atomicWrite(dir, `${id}.yaml`, serializeRouteOverlay(overlay, boundHash), fsp, delay)
-  const yml = nodePath.join(dir, `${id}.yml`)
-  try {
-    await fsp.unlink(yml)
-  } catch (error) {
-    if (!isEnoent(error)) throw error
-  }
+  await unlinkWithRetry(nodePath.join(dir, `${id}.yml`), fsp, delay)
 }
 
 export async function deleteProfileOverlay(
@@ -388,9 +386,9 @@ export async function deleteProfileOverlay(
   const dir = overlayDirectory(rosterDir, profile)
   for (const name of entryFileNames(id)) {
     try {
-      await fsp.unlink(nodePath.join(dir, name))
+      await unlinkWithRetry(nodePath.join(dir, name), fsp)
     } catch (error) {
-      if (!isEnoent(error) && !isNotDir(error)) throw error
+      if (!isNotDir(error)) throw error
     }
   }
 }
@@ -483,6 +481,7 @@ async function* orphanOverlayFiles(
   listing: 'ok' | 'missing' | 'unreadable',
   presentIds: ReadonlySet<string>,
   fsp: FsPort = nodeFsPort,
+  protectedIds?: ReadonlySet<string>,
 ): AsyncGenerator<string> {
   if (listing !== 'ok') return
   const root = nodePath.join(rosterDir, PROFILE_ROUTES_DIR)
@@ -507,10 +506,12 @@ async function* orphanOverlayFiles(
       continue
     }
     for (const name of names) {
+      if (name.startsWith('.') || name.startsWith('_')) continue
       const lower = name.toLowerCase()
       if (!lower.endsWith('.yaml') && !lower.endsWith('.yml')) continue
       const id = lower.endsWith('.yaml') ? lower.slice(0, -5) : lower.slice(0, -4)
-      if (presentIds.has(id)) continue
+      if (validateEntryId(id)) continue
+      if (presentIds.has(id) || protectedIds?.has(id)) continue
       if (!await sharedEntryConfirmedAbsent(rosterDir, id, fsp)) continue
       yield nodePath.join(dir, name)
     }
@@ -522,8 +523,9 @@ export async function hasOrphanOverlays(
   listing: 'ok' | 'missing' | 'unreadable',
   presentIds: ReadonlySet<string>,
   fsp: FsPort,
+  protectedIds?: ReadonlySet<string>,
 ): Promise<boolean> {
-  const first = await orphanOverlayFiles(rosterDir, listing, presentIds, fsp).next()
+  const first = await orphanOverlayFiles(rosterDir, listing, presentIds, fsp, protectedIds).next()
   return !first.done
 }
 
@@ -532,12 +534,9 @@ export async function deleteOrphanOverlays(
   listing: 'ok' | 'missing' | 'unreadable',
   presentIds: ReadonlySet<string>,
   fsp: FsPort = nodeFsPort,
+  protectedIds?: ReadonlySet<string>,
 ): Promise<void> {
-  for await (const file of orphanOverlayFiles(rosterDir, listing, presentIds, fsp)) {
-    try {
-      await fsp.unlink(file)
-    } catch (error) {
-      if (!isEnoent(error)) throw error
-    }
+  for await (const file of orphanOverlayFiles(rosterDir, listing, presentIds, fsp, protectedIds)) {
+    await unlinkWithRetry(file, fsp)
   }
 }

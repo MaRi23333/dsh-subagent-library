@@ -480,3 +480,30 @@ test('modern settings save warns that toolFilter entries cannot be delegated', a
   assert.equal(saved.status, 200, saved.body)
   assert.match(saved.body, /无法强制执行逐条目工具过滤/)
 })
+
+test('orphan overlay cleanup preserves underscore, dot, non-ID backups and surviving legacy entries', async () => {
+  const host = makeHost({
+    profileName: 'desktop',
+    llmProviders: ['desktop-gateway'],
+    subagentProviders: ['spawn'],
+    baseEntries: { 'legacy-only': { description: 'still in legacy settings' } },
+    rosterFiles: {
+      '/roster/reviewer.yaml': 'description: active role\n',
+      '/roster/_profiles/desktop/reviewer.yaml': 'provider: desktop-gateway\nmodel: m1\n',
+      '/roster/_profiles/desktop/legacy-only.yaml': 'provider: desktop-gateway\nmodel: m2\n',
+      '/roster/_profiles/desktop/_backup.yaml': 'provider: desktop-gateway\nmodel: m3\n',
+      '/roster/_profiles/desktop/.draft.yaml': 'provider: desktop-gateway\nmodel: m4\n',
+      '/roster/_profiles/desktop/reviewer.bak.yaml': 'provider: desktop-gateway\nmodel: m5\n',
+      '/roster/_profiles/desktop/deleted-role.yaml': 'provider: desktop-gateway\nmodel: m6\n',
+    },
+  })
+  const res = await dispatch(host.web, API_PATH)
+  assert.equal(res.status, 200)
+  const files = host.fs.files()
+  assert.ok(files['/roster/_profiles/desktop/reviewer.yaml'], 'active role overlay must stay')
+  assert.ok(files['/roster/_profiles/desktop/legacy-only.yaml'], 'surviving legacy entry overlay must stay')
+  assert.ok(files['/roster/_profiles/desktop/_backup.yaml'], 'underscore backup file must stay')
+  assert.ok(files['/roster/_profiles/desktop/.draft.yaml'], 'dotfile must stay')
+  assert.ok(files['/roster/_profiles/desktop/reviewer.bak.yaml'], 'non-ID filename must stay')
+  assert.equal(files['/roster/_profiles/desktop/deleted-role.yaml'], undefined, 'genuine orphan role overlay should be cleaned')
+})

@@ -6,6 +6,17 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.4.3] — 2026-12-08
+
+### 修复 / Fixed
+
+- 查询角色和派遣时，把可选参数的空串及 `null` 视为省略。空 `group_id` 可正常查询角色，空选模参数沿用角色默认配置。 [Issue #7](https://github.com/MaRi23333/dsh-subagent-library/issues/7)
+  - Treat empty strings and `null` in optional roster and dispatch arguments as omitted. An empty `group_id` allows role lookup, and empty model overrides use the role’s defaults.
+- 改善角色和编队的并发保存，恢复同机已退出进程留下的写锁，并保留仍在运行的进程持有的锁。
+  - Improve concurrent saves for roles and groups, recover write locks left by exited processes on the same machine, and preserve locks held by running processes.
+- 改善设置页错误提示对比度及键盘操作，修复从 GitHub 安装时触发的打包脚本问题，支持 Web 子路径下的设置接口。
+  - Improve error contrast and keyboard behavior in Settings, fix the packaging hook for GitHub installs, and resolve the settings API under the Web URL prefix.
+
 ## [0.4.2] — 2026-12-04
 
 ### 新增 / Added
@@ -192,7 +203,8 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
-[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.3.6...v0.4.0

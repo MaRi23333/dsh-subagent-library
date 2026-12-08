@@ -49,7 +49,10 @@ export function assertSessionModelAllowed(ctx: Context, parent: Parent, route: M
     throw unavailable()
   }
 
-  const denied = `Child LLM route "${provider}/${model}" is not allowed for this session.`
+  const prefixHint = model.startsWith(`${provider}/`)
+    ? ` Pass only the model ID without duplicating "${provider}/" unless the provider's own ID includes it.`
+    : ''
+  const denied = `Child LLM route "${provider}/${model}" is not allowed for this session.${prefixHint}`
   if (policy === null) {
     const requested = parent.session.requestHeader?.()?.config
     const current = requested === undefined ? parent.options : requested

@@ -3,7 +3,7 @@
  *
  * A Settings section card ("子代理库") that reads and edits the
  * `subagent-library` settings namespace through the plugin's own host routes
- * (`/subagent-library/api`). The standard `api.settings.*` wire face cannot
+ * (`subagent-library/api`). The standard `api.settings.*` wire face cannot
  * serve a third-party namespace in this harness build (the gateway only
  * exposes its own allowlist), so the editor talks to the host directly,
  * exactly like dsh-plugin-fish-tts does.
@@ -21,7 +21,7 @@ import type { RouteFields } from '../profile-route.ts'
 export type { RouteFields }
 
 const NS = 'subagent-library'
-const API_PATH = '/subagent-library/api'
+export const API_PATH = 'subagent-library/api'
 
 /** Wire view of one library entry as stored in a roster file (or legacy). */
 export interface StoredEntry {
@@ -209,15 +209,21 @@ async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | u
   }
 }
 
-async function readSettingsBody(response: Response): Promise<WireView> {
-  // The native router can reject a request before our JSON handler runs.
-  if (!response.headers.get('content-type')?.includes('application/json')) {
+export async function readSettingsBody(response: Response): Promise<WireView> {
+  // The native router or reverse proxy can reject a request with HTML/empty body
+  // before our JSON handler runs. Never fail with a raw JSON SyntaxError.
+  if (!(response.headers.get('content-type') ?? '').toLowerCase().includes('application/json')) {
     if (response.status === 401) return { error: 'unauthorized' }
     if (response.status === 403) return { error: 'forbidden' }
     if (response.status === 503) return { error: 'not-ready' }
+    return {}
   }
-  const body: unknown = await response.json()
-  return typeof body === 'object' && body !== null ? body as WireView : {}
+  try {
+    const body: unknown = await response.json()
+    return typeof body === 'object' && body !== null && !Array.isArray(body) ? body as WireView : {}
+  } catch {
+    return {}
+  }
 }
 
 async function readView(): Promise<LibraryView> {
@@ -254,7 +260,7 @@ async function writeView(write: LibraryWrite): Promise<LibraryWriteResult> {
     }
     return { ok: true, view: parseView(wire) }
   } catch (error) {
-    return { ok: false, message: String(error) }
+    return { ok: false, message: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -279,16 +285,12 @@ export function apply(ctx: ClientContext): void {
       }
     }
   }
-  ctx.effect(() => ctx.remote.$on('settings/document-updated', (ns: string, revision?: number) => {
-    if (ns === NS) refresh(revision)
-  }), 'subagent-library: settings invalidation')
-
   const modelListeners = new Set<() => void>()
   const subscribeModels = (fn: () => void): (() => void) => {
     modelListeners.add(fn)
     return () => { modelListeners.delete(fn) }
   }
-  ctx.effect(() => ctx.remote.$on('llm/adapters-updated', () => {
+  const notifyModels = (): void => {
     for (const fn of modelListeners) {
       try {
         fn()
@@ -296,7 +298,35 @@ export function apply(ctx: ClientContext): void {
         // one stale subscriber must not break the others
       }
     }
-  }), 'subagent-library: model catalog invalidation')
+  }
+  const remoteOn = ctx.remote.$on.bind(ctx.remote) as (event: string, listener: (...args: any[]) => void) => () => void
+  ctx.effect(() => remoteOn('settings/document-updated', (ns: string, revision?: number) => {
+    if (ns === NS) refresh(revision)
+    else notifyModels()
+  }), 'subagent-library: settings invalidation')
+
+  ctx.effect(() => {
+    const disposers = [
+      remoteOn('llm/adapters-updated', notifyModels),
+      remoteOn('llm/models-updated', notifyModels),
+      remoteOn('credentials/record-updated', notifyModels),
+      remoteOn('credentials/reference-updated', notifyModels),
+    ]
+    const localOn = (ctx as { on?: (event: string, listener: () => void) => () => void }).on
+    if (typeof localOn === 'function') {
+      disposers.push(localOn.call(ctx, 'connection/reset', () => {
+        refresh()
+        notifyModels()
+      }))
+    }
+    return () => {
+      for (const dispose of disposers) dispose()
+    }
+  }, 'subagent-library: model catalog invalidation')
+
+  ctx.inject(['remote.session'], () => {
+    notifyModels()
+  })
 
   // ── settings section card ──────────────────────────────────────────────────
   ctx.slots.inject('settings.section', () => ctx.slots.register({

@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { randomUUID } from 'node:crypto'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { JsonValue } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-commands'
 import type {} from '@deepseek-ai/dsh-subagent'
@@ -71,6 +71,7 @@ async function startWithForkRoute(ctx: Context, host: NativeHost, spec: Paramete
   const lifetime = new AbortController()
   const signal = AbortSignal.any([spec.signal, lifetime.signal])
   let finished = false
+  let applied = false
   const detach = ctx.effect(function* () {
     yield ctx.on('agent/created', event => {
       const { agent } = event
@@ -83,15 +84,23 @@ async function startWithForkRoute(ctx: Context, host: NativeHost, spec: Paramete
         // An empty fork normally starts on the right route. The host may have copied
         // an adapter's resolved effort into its options as an explicit selection.
         const initial = child.model?.current?.()
-        if (!initial || sameModelSelection(initial, route)) return
+        if (!initial || sameModelSelection(initial, route)) { applied = true; return }
       }
       if (typeof child.model?.select !== 'function') throw new Error('This host cannot select a model for a forked child.')
       child.model.select({ provider, model, ...(reasoningEffort !== undefined ? { reasoningEffort } : {}) })
+      applied = true
     }, { global: true, prepend: true })
     yield () => { if (!finished) lifetime.abort() }
   }, 'subagent-library: select fork model')
   try {
-    return await host.startActivation({ ...spec, childId, signal })
+    const started = await host.startActivation({ ...spec, childId, signal })
+    if (started.childId !== childId || !applied) {
+      try {
+        await (started as { dispose?: () => unknown }).dispose?.()
+      } catch { /* best-effort cleanup before surfacing route confirmation failure */ }
+      throw new Error('The fork transport did not confirm the requested launch model selection.')
+    }
+    return started
   } finally {
     finished = true
     await detach()
@@ -109,7 +118,11 @@ function depthLimit(host: NativeHost, roleLimit?: number): number {
 
 /** Availability knowable without a calling session, also used by the settings view. */
 export function roleUnavailable(ctx: Context, lib: DispatchLibrary, id: string, override?: ModelOverride): string | undefined {
-  if (validateEntryId(id)) return `entry id "${id}" is invalid`
+  if (validateEntryId(id)) {
+    const available = Object.keys(lib.view.entries).join(', ') || 'none'
+    const slashHint = id.includes('/') ? ' For group slots, pass group_id and slot separately.' : ''
+    return `entry id "${id}" is invalid (available: ${available}).${slashHint}`
+  }
   if (lib.raw.listing === 'unreadable') return 'The role directory is unreadable.'
   const broken = lib.raw.diagnostics.find(item => item.severity === 'error' && item.id === id)
   if (broken) return `Role "${id}" is unreadable: ${broken.message}`
@@ -127,11 +140,15 @@ export function roleUnavailable(ctx: Context, lib: DispatchLibrary, id: string, 
   if (typeof backend.prepareContinuable !== 'function') return `Transport "${transport}" does not support continuable children.`
   if (!backend.capabilities.depthLimit) return `Transport "${transport}" cannot enforce maxDepth.`
   if ((override || Object.keys(pickRoute(row.entry)).length) && !backend.capabilities.agentOptions) return `Transport "${transport}" does not support agentOptions for this role.`
-  if (depthLimit(host, row.entry.maxDepth) === 0) return 'maxDepth is 0. Child creation is disabled.'
+  try {
+    if (depthLimit(host, row.entry.maxDepth) === 0) return 'maxDepth is 0. Child creation is disabled.'
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
 }
 
 function groupById(lib: DispatchLibrary, id: string): Group {
-  if (validateEntryId(id)) throw new Error(`Invalid group_id "${id}".`)
+  if (validateEntryId(id)) throw new Error(`Invalid group_id "${id}". Use list_subagents({kind:"groups"}).`)
   const problem = lib.groupDiagnostics.find(d => d.severity === 'error' && (d.id === id || (!d.id && d.file === '_groups')))
   if (problem) throw new Error(`Group "${id}" is unreadable: ${problem.message}`)
   const group = own(lib.groups, id)
@@ -139,23 +156,35 @@ function groupById(lib: DispatchLibrary, id: string): Group {
   return group
 }
 
-function checkArguments(args: unknown, keys: readonly string[]): void {
+function normalizeArguments<T extends string>(
+  args: unknown,
+  keys: readonly T[],
+  required: readonly T[] = [],
+): Partial<Record<T, string>> {
   if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new Error('Expected an object with named arguments.')
   if (Object.hasOwn(args, 'run_in_background')) throw new Error('Remove run_in_background. delegate now returns the native name immediately. Read the result through the host notification.')
-  const extra = Object.keys(args).filter(key => !keys.includes(key))
+  const extra = Object.keys(args).filter(key => !(keys as readonly string[]).includes(key))
   if (extra.length) throw new Error(`Unknown arguments: ${extra.join(', ')}. Accepted: ${keys.join(', ')}.`)
-  for (const [key, value] of Object.entries(args)) {
+  const normalized: Partial<Record<T, string>> = Object.create(null)
+  for (const [key, value] of Object.entries(args) as Array<[T, unknown]>) {
+    // Some models and strict-schema gateways emit "" or null for omitted optional parameters.
+    if (!required.includes(key) && (value === undefined || value === null || value === '')) continue
     if (typeof value !== 'string') throw new Error(`Argument "${key}" must be a string.`)
+    normalized[key] = value
   }
+  return normalized
 }
 
 function modelOverride(args: { provider?: string, model?: string, reasoning_effort?: string }): ModelOverride | undefined {
   const { provider, model, reasoning_effort } = args
   if (provider === undefined && model === undefined && reasoning_effort === undefined) return undefined
-  if (!provider?.trim() || !model?.trim()) throw new Error('A model or reasoning_effort override requires both non-empty provider and model (call list_subagent_models if available to look up exact IDs), or omit provider, model, and reasoning_effort to use the role default.')
-  if (reasoning_effort !== undefined && !reasoning_effort.trim()) throw new Error('Provide a non-empty reasoning_effort or omit it for the selected model default.')
+  const cleanProvider = provider?.trim()
+  const cleanModel = model?.trim()
+  if (!cleanProvider || !cleanModel) throw new Error('A model or reasoning_effort override requires both non-empty provider and model (call list_subagent_models if available to look up exact IDs), or omit provider, model, and reasoning_effort to use the role default.')
+  const cleanEffort = reasoning_effort === undefined ? undefined : reasoning_effort.trim()
+  if (reasoning_effort !== undefined && !cleanEffort) throw new Error('Provide a non-empty reasoning_effort or omit it for the selected model default.')
   // An own undefined value explicitly clears even a compatible parent's effort in startActivation.
-  return { provider, model, reasoningEffort: reasoning_effort }
+  return { provider: cleanProvider, model: cleanModel, reasoningEffort: cleanEffort }
 }
 
 // A saved role can inherit compatible parent effort. An explicit selection owns its effort.
@@ -265,69 +294,86 @@ export function registerLibraryTools<L extends DispatchLibrary>(
     return rows
   }
 
-  ctx.tools.register(defineTool({
+  const listSubagentsTool: ToolDefinition = {
     name: 'list_subagents',
     description: 'List saved subagent roles or groups (with descriptions, configured models/efforts, and availability). Call before delegating to find a matching role or inspect group_id slots.',
     parameters: {
-      kind: { type: 'string', enum: ['roles', 'groups'], description: 'Omit for roles. Use groups to browse saved groups.' },
-      group_id: { type: 'string', description: 'Inspect one group. Implies groups.' },
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['roles', 'groups'], description: 'Omit for roles. Use groups to browse saved groups.' },
+        group_id: { type: 'string', description: 'Inspect one group. Implies groups.' },
+      },
     },
-    output: { schema: { type: 'array', items: { type: 'json' } }, render: (_args, rows) => [{ type: 'text', text: JSON.stringify(rows) }] },
+    output: { schema: { type: 'array', items: {} }, render: (_args, rows) => [{ type: 'text', text: JSON.stringify(rows) }] },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      checkArguments(args, ['kind', 'group_id'])
-      return catalog(args, exec.agent as Parent | undefined, exec.signal)
+      const input = normalizeArguments(args, ['kind', 'group_id'])
+      return catalog(input, exec.agent as Parent | undefined, exec.signal)
     },
-  }))
+  }
+  ctx.tools.register(listSubagentsTool)
 
-  ctx.tools.register(defineTool({
+  const delegateTool: ToolDefinition = {
     name: 'delegate',
     description: 'Start a saved role (by library_id) or group member (by group_id and exact slot). Prefer saved roles/groups over ad-hoc subagent tools when one fits. For independent tasks, issue separate delegate calls in the same response and address each member by its returned name. Omit provider, model, and reasoning_effort to use the role’s saved model and effort; pass an authorized provider and model pair only when overriding for this call.',
     parameters: {
-      library_id: { type: 'string', description: 'Role ID for a direct start. Omit when selecting a group slot.' },
-      group_id: { type: 'string', description: 'Group containing the selected slot. Requires slot.' },
-      slot: { type: 'string', description: 'One exact slot key in group_id. Its saved assignment is included.' },
-      prompt: { type: 'string', required: true, description: 'Task and context for this member.' },
-      description: { type: 'string', description: 'Optional short display label.' },
-      provider: { type: 'string', description: 'LLM provider ID for an explicit override; must be paired with model. Call list_subagent_models if available to check exact authorized IDs, or omit to use the role default.' },
-      model: { type: 'string', description: 'Exact model ID for an explicit override; must be paired with provider, or omit to use the role default.' },
-      reasoning_effort: { type: 'string', description: 'Effort for an explicit override; requires both provider and model. Omit all three model fields to use the role’s saved default.' },
+      type: 'object',
+      required: ['prompt'],
+      properties: {
+        library_id: { type: 'string', description: 'Role ID for a direct start. Omit when selecting a group slot.' },
+        group_id: { type: 'string', description: 'Group containing the selected slot. Requires slot.' },
+        slot: { type: 'string', description: 'One exact slot key in group_id. Its saved assignment is included.' },
+        prompt: { type: 'string', description: 'Task and context for this member.' },
+        description: { type: 'string', description: 'Optional short display label.' },
+        provider: { type: 'string', description: 'LLM provider ID for an explicit override; must be paired with model. Call list_subagent_models if available to check exact authorized IDs, or omit to use the role default.' },
+        model: { type: 'string', description: 'Exact model ID for an explicit override; must be paired with provider, or omit to use the role default.' },
+        reasoning_effort: { type: 'string', description: 'Effort for an explicit override; requires both provider and model. Omit all three model fields to use the role’s saved default.' },
+      },
     },
-    output: { schema: { type: 'object', additionalProperties: false, properties: {
-      kind: { type: 'string', required: true }, library_id: { type: 'string', required: true },
-      name: { type: 'string', required: true }, subagentId: { type: 'string', required: true },
-      group_id: { type: 'string' }, slot: { type: 'string' }, routeNote: { type: 'string' },
-      provider: { type: 'string' }, model: { type: 'string' }, reasoningEffort: { type: 'string' },
-    } }, render: (_args, receipt) => [{ type: 'text', text: JSON.stringify(receipt) }] },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['kind', 'library_id', 'name', 'subagentId'],
+        properties: {
+          kind: { type: 'string' }, library_id: { type: 'string' },
+          name: { type: 'string' }, subagentId: { type: 'string' },
+          group_id: { type: 'string' }, slot: { type: 'string' }, routeNote: { type: 'string' },
+          provider: { type: 'string' }, model: { type: 'string' }, reasoningEffort: { type: 'string' },
+        },
+      },
+      render: (_args, receipt) => [{ type: 'text', text: JSON.stringify(receipt) }],
+    },
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      checkArguments(args, ['library_id', 'group_id', 'slot', 'prompt', 'description', 'provider', 'model', 'reasoning_effort'])
-      if (!args.prompt?.trim()) throw new Error('Provide a non-empty prompt for this member.')
-      const grouped = args.group_id !== undefined && args.slot !== undefined && args.library_id === undefined
-      const direct = args.library_id !== undefined && args.group_id === undefined && args.slot === undefined
+      const input = normalizeArguments(args, ['library_id', 'group_id', 'slot', 'prompt', 'description', 'provider', 'model', 'reasoning_effort'], ['prompt'])
+      const prompt = input.prompt
+      if (!prompt?.trim()) throw new Error('Provide a non-empty prompt for this member.')
+      const grouped = input.group_id !== undefined && input.slot !== undefined && input.library_id === undefined
+      const direct = input.library_id !== undefined && input.group_id === undefined && input.slot === undefined
       if (!direct && !grouped) {
-        if (args.group_id !== undefined && args.slot === undefined && args.library_id === undefined) {
-          const group = groupById(await readLibrary(), args.group_id)
-          throw new Error(`Group "${args.group_id}" requires exactly one slot. Available: ${group.members.map(member => member.slot).join(', ')}.`)
+        if (input.group_id !== undefined && input.slot === undefined && input.library_id === undefined) {
+          const group = groupById(await readLibrary(), input.group_id)
+          throw new Error(`Group "${input.group_id}" requires exactly one slot. Available: ${group.members.map(member => member.slot).join(', ')}.`)
         }
-        throw new Error('Specify either library_id alone or group_id with exactly one slot.')
+        throw new Error('Specify either library_id alone or group_id with exactly one slot (group_id + slot already selects the role).')
       }
       if (!exec.agent) throw new Error('delegate requires a calling agent.')
-      const override = modelOverride(args)
+      const override = modelOverride(input)
       const lib = await readLibrary()
-      let id = args.library_id
+      let id = input.library_id
       let group: Group | undefined
       let assignment: string | undefined
       if (grouped) {
-        group = groupById(lib, args.group_id!)
-        if (group.enabled === false) throw new Error(`Group "${args.group_id}" is disabled.`)
-        const member = group.members.find(m => m.slot === args.slot)
-        if (!member) throw new Error(`Unknown slot "${args.slot}" in "${args.group_id}". Available: ${group.members.map(m => m.slot).join(', ')}.`)
+        group = groupById(lib, input.group_id!)
+        if (group.enabled === false) throw new Error(`Group "${input.group_id}" is disabled.`)
+        const member = group.members.find(m => m.slot === input.slot)
+        if (!member) throw new Error(`Unknown slot "${input.slot}" in "${input.group_id}". Available: ${group.members.map(m => m.slot).join(', ')}.`)
         id = member.role
         assignment = member.assignment
       }
       const library_id = id!
-      const target = grouped ? `${args.group_id}/${args.slot} (${library_id})` : library_id
+      const target = grouped ? `${input.group_id}/${input.slot} (${library_id})` : library_id
       const unavailable = roleUnavailable(ctx, lib, library_id, override)
       if (unavailable) throw new Error(`delegate "${target}": ${unavailable}`)
       const entry = lib.view.entries[library_id].entry
@@ -337,7 +383,7 @@ export function registerLibraryTools<L extends DispatchLibrary>(
         group?.instructions && `Group instructions:\n${group.instructions}`,
         assignment && `Slot assignment:\n${assignment}`,
       ].filter(Boolean)
-      const text = sections.length ? [...sections, `Task:\n${args.prompt}`].join('\n\n') : args.prompt
+      const text = sections.length ? [...sections, `Task:\n${prompt}`].join('\n\n') : prompt
       const parent = exec.agent as Parent
       const host = nativeHost(ctx)!
       const provider = entry.subagentProvider ?? lib.subagentProvider
@@ -354,8 +400,8 @@ export function registerLibraryTools<L extends DispatchLibrary>(
         const live = childModelRoute(header?.config ?? parent.options, options.agentOptions)
         const launch = checked && sameModelSelection(checked.requested, live) ? checked.display : live
         const badge = launch.model ? ` [${[launch.model, launch.reasoningEffort].filter(Boolean).join(' · ')}]` : ''
-        const description = args.description?.trim()
-        const identity = grouped ? `${args.group_id}/${args.slot}` : library_id
+        const description = input.description?.replace(/\s+/g, ' ').trim().slice(0, 120)
+        const identity = grouped ? `${input.group_id}/${input.slot}` : library_id
         const label = `${identity}${badge}${description ? ` · ${description}` : ''}`
         const spec: Parameters<NativeHost['startActivation']>[0] = {
           parent, signal: exec.signal, provider, label, delivery: 'parent', prompt: [{ type: 'text', text }], ...options,
@@ -367,36 +413,68 @@ export function registerLibraryTools<L extends DispatchLibrary>(
           ? await startWithForkRoute(ctx, host, spec, forkRoute)
           : await host.startActivation(spec)
         if (!started.name || !started.childId) throw new Error('Missing native receipt. Check list_agents for this label before retrying.')
-        return { kind: 'activation', library_id, ...(grouped ? { group_id: args.group_id!, slot: args.slot! } : {}),
+        return { kind: 'activation', library_id, ...(grouped ? { group_id: input.group_id!, slot: input.slot! } : {}),
           name: started.name, subagentId: started.childId, ...launch, ...(routeNote ? { routeNote } : {}) }
       } catch (error) {
         exec.signal.throwIfAborted()
         throw new Error(`delegate "${target}": ${error instanceof Error ? error.message : String(error)}`, { cause: error })
       }
     },
-  }))
+  }
+  ctx.tools.register(delegateTool)
 
-  ctx.systemPrompt.section({
-    name: 'subagent-library', order: 116.6,
-    text: context => ctx.tools.get('list_subagents', context.scope) === undefined ? ''
-      : 'Before delegating work, call `list_subagents` to check saved roles and groups, and prefer `delegate` over ad-hoc `subagent` or `fork` tools whenever a saved role or group fits (or when the user names one). Saved roles already configure their own persona, model, and reasoning effort — omit `provider`, `model`, and `reasoning_effort` on `delegate` unless overriding them for this call. Any explicit model or `reasoning_effort` override (on `delegate` or native subagent tools) requires non-empty `provider` and `model` together; call `list_subagent_models` (if available) first to look up exact authorized IDs instead of guessing. Independent `delegate` calls can run in parallel in the same turn.',
+  const promptSvc = ctx.systemPrompt as unknown as {
+    section(spec: { name: string, order: number, text: (context: { scope?: unknown, toolSet?: unknown }) => string }): unknown
+    context?(spec: { name: string, order: number, text: (context: { scope?: unknown, agent?: unknown, toolSet?: unknown }) => string }): unknown
+    getSectionOrder?(key: string): number | undefined
+    getContextOrder?(key: string): number | undefined
+  }
+  const toolVisible = (name: string, context: { scope?: unknown, toolSet?: unknown }): boolean =>
+    (ctx.tools.get as (toolName: string, scope?: unknown, toolSet?: unknown) => unknown)(name, context.scope, context.toolSet) !== undefined
+  const sectionOrder = (promptSvc.getSectionOrder?.('TOOL_SUBAGENT') ?? 116.5) + 10
+  promptSvc.section({
+    name: 'subagent-library', order: sectionOrder,
+    text: context => !toolVisible('list_subagents', context) || !toolVisible('delegate', context) ? ''
+      : 'Before delegating work, call `list_subagents` to check saved roles and groups, and prefer `delegate` over ad-hoc `subagent` or `subagent_fork` tools whenever a saved role or group fits (or when the user names one). Saved roles already configure their own persona, model, and reasoning effort — omit `provider`, `model`, and `reasoning_effort` on `delegate` unless overriding them for this call. Any explicit model or `reasoning_effort` override (on `delegate` or native subagent tools) requires non-empty `provider` and `model` together; call `list_subagent_models` (if available) first to look up exact authorized IDs instead of guessing. Independent `delegate` calls can run in parallel in the same turn.',
   })
-  ctx.get('commands')?.register({
-    name: 'subagent', description: 'Browse saved roles, groups and group slots.',
-    input: { hint: 'roles | groups [group-id]' },
-    handler: async invocation => {
-      const [kind = 'roles', group_id, extra] = invocation.rawInput.trim().split(/\s+/).filter(Boolean)
-      if (extra || (kind !== 'roles' && kind !== 'groups') || (group_id && kind !== 'groups')) {
-        return { kind: 'error', text: '用法：/subagent roles 或 /subagent groups [group-id]' }
-      }
-      try {
-        const rows = await catalog({ kind, group_id }, invocation.agent as Parent, invocation.signal)
-        const lines = formatCatalog(rows, kind, group_id)
-        return { kind: 'success', text: lines.join('\n') }
-      } catch (error) {
-        return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
-      }
+  promptSvc.context?.({
+    name: 'subagent-library:depth',
+    order: promptSvc.getContextOrder?.('SUBAGENT_DELEGATION') ?? 100,
+    text: context => {
+      if (!context.agent || !toolVisible('delegate', context)) return ''
+      const host = nativeHost(ctx)
+      if (!host) return ''
+      let maxDepth: number
+      try { maxDepth = depthLimit(host) } catch { return '' }
+      const agent = context.agent as Parent
+      const depth = Math.max(agent.options?.subagentDepth ?? 0, agent.session?.header?.delegationDepth ?? 0)
+      if (depth < maxDepth) return ''
+      return `Delegation depth for \`delegate\`: current ${depth}, maximum ${maxDepth}, remaining levels 0. Do not call \`delegate\` at this depth; carry out the work directly.`
     },
+  })
+  const registerCommand = (commands: { register(spec: { name: string, description: string, input: { hint: string }, handler: (invocation: { rawInput: string, agent?: unknown, signal: AbortSignal }) => Promise<{ kind: 'success' | 'error', text: string }> }): unknown }) =>
+    commands.register({
+      name: 'subagent', description: 'Browse saved roles, groups and group slots.',
+      input: { hint: 'roles | groups [group-id]' },
+      handler: async invocation => {
+        const [kind = 'roles', group_id, extra] = invocation.rawInput.trim().split(/\s+/).filter(Boolean)
+        if (extra || (kind !== 'roles' && kind !== 'groups') || (group_id && kind !== 'groups')) {
+          return { kind: 'error', text: '用法：/subagent roles 或 /subagent groups [group-id]' }
+        }
+        try {
+          const rows = await catalog({ kind, group_id }, invocation.agent as Parent, invocation.signal)
+          const lines = formatCatalog(rows, kind, group_id)
+          return { kind: 'success', text: lines.join('\n') }
+        } catch (error) {
+          return { kind: 'error', text: error instanceof Error ? error.message : String(error) }
+        }
+      },
+    })
+  ctx.inject(['commands'], (cctx: Context) => {
+    const commands = (cctx as unknown as { commands?: Parameters<typeof registerCommand>[0] }).commands
+    if (!commands) return
+    const dispose = registerCommand(commands)
+    if (typeof dispose === 'function') cctx.effect(() => () => { dispose() }, 'subagent-library: command')
   })
 }
 

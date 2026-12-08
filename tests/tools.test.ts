@@ -316,6 +316,7 @@ test('explicit model selection requires two non-empty route IDs and an optional 
     { provider: parentRoute.provider },
     { model: parentRoute.model },
     { reasoning_effort: 'high' },
+    { provider: '', model: '', reasoning_effort: 'high' },
     { ...parentRoute, provider: '' },
     { ...parentRoute, model: ' \t ' },
     { ...parentRoute, provider: ' ' },
@@ -323,14 +324,124 @@ test('explicit model selection requires two non-empty route IDs and an optional 
   ]) {
     await assert.rejects(() => delegate.execute({ library_id: 'author', prompt: 'task', ...fields }, EXEC), /provider.*model.*list_subagent_models/i)
   }
-  for (const reasoning_effort of ['', ' \t ']) {
-    await assert.rejects(
-      () => delegate.execute({ group_id: 'pair', slot: 'first', prompt: 'task', ...parentRoute, reasoning_effort }, EXEC),
-      /reasoning_effort/,
-    )
-  }
+  await assert.rejects(
+    () => delegate.execute({ group_id: 'pair', slot: 'first', prompt: 'task', ...parentRoute, reasoning_effort: ' \t ' }, EXEC),
+    /reasoning_effort/,
+  )
   assert.ok(!host.servicesRead.includes('sessionProjections'))
   assert.equal(host.subagentStarts.length, 0)
+})
+
+test('list_subagents and delegate treat empty-string optional arguments as omitted', async () => {
+  const host = makeHost({
+    profileName: 'desktop',
+    rosterFiles: {
+      ...groupFiles,
+      '/roster/saved.yaml': 'description: saved role\nprovider: local\nmodel: saved-model\nreasoningEffort: medium\n',
+    },
+    llmProviders: ['local', 'parent-provider'],
+    subagentProviders: ['spawn'],
+    sessionProjections: allowParentRoute,
+    routeCheck: async route => ({ ...route, reasoningEffort: route.reasoningEffort ?? 'low' }),
+  })
+  const list = tool(host, 'list_subagents')
+  const roles = await list.execute({ kind: 'roles' }, EXEC)
+  for (const query of [
+    Object.freeze({ kind: 'roles', group_id: '' }),
+    Object.freeze({ group_id: '' }),
+  ]) {
+    assert.equal(list.isConcurrencySafe(query), true)
+    assert.deepEqual(await list.execute(query, EXEC), roles)
+  }
+  const groups = await list.execute({ kind: 'groups' }, EXEC)
+  assert.deepEqual(await list.execute(Object.freeze({ kind: 'groups', group_id: '' }), EXEC), groups)
+  const pairDetail = await list.execute({ group_id: 'pair' }, EXEC)
+  assert.deepEqual(await list.execute(Object.freeze({ kind: '', group_id: 'pair' }), EXEC), pairDetail)
+  assert.deepEqual(await list.execute(Object.freeze({ kind: '', group_id: '' }), EXEC), roles)
+  assert.deepEqual(await list.execute(Object.freeze({ kind: 'roles', group_id: null }), EXEC), roles)
+  assert.deepEqual(await list.execute(Object.freeze({ kind: null, group_id: 'pair' }), EXEC), pairDetail)
+  await assert.rejects(() => list.execute({ kind: 'roles', group_id: '   ' }, EXEC), /requires kind/)
+  await assert.rejects(() => list.execute({ group_id: '   ' }, EXEC), /Invalid group_id/)
+  await assert.rejects(() => list.execute({ kind: 'roles', extra: '' }, EXEC), /Unknown arguments/)
+  await assert.rejects(() => list.execute({ kind: 'roles', extra: null }, EXEC), /Unknown arguments/)
+  await assert.rejects(() => list.execute(JSON.parse('{"__proto__":"","kind":"roles"}'), EXEC), /Unknown arguments/)
+  await assert.rejects(() => list.execute({ kind: 'bad' }, EXEC), /kind must be "roles" or "groups"/)
+  await assert.rejects(() => list.execute({ kind: 'roles', group_id: 123 }, EXEC), /must be a string/)
+
+  const delegate = tool(host, 'delegate')
+  const directArgs = Object.freeze({
+    library_id: 'author', group_id: '', slot: '', prompt: 'task one', description: '',
+    provider: '', model: '', reasoning_effort: '',
+  })
+  assert.equal(delegate.isConcurrencySafe(directArgs), true)
+  const direct = await delegate.execute(directArgs, EXEC)
+  assert.deepEqual(direct, {
+    kind: 'activation', library_id: 'author', name: 'agent-1', subagentId: 'child-1',
+    provider: 'parent-provider', model: 'parent-model', reasoningEffort: 'high',
+  })
+  assert.equal(Object.hasOwn(host.subagentStarts[0].request, 'agentOptions'), false)
+  assert.equal(host.subagentStarts[0].request.label, 'author [parent-model · high]')
+  assert.ok(!host.servicesRead.includes('sessionProjections'))
+
+  const savedRole = await delegate.execute(Object.freeze({
+    library_id: 'saved', group_id: '', slot: '', prompt: 'keep saved route', description: '',
+    provider: '', model: '', reasoning_effort: '',
+  }), EXEC)
+  assert.deepEqual(savedRole, {
+    kind: 'activation', library_id: 'saved', name: 'agent-2', subagentId: 'child-2',
+    provider: 'local', model: 'saved-model', reasoningEffort: 'medium',
+  })
+  assert.deepEqual(host.subagentStarts[1].request.agentOptions, {
+    provider: 'local', model: 'saved-model', reasoningEffort: 'medium',
+  })
+  assert.ok(!host.servicesRead.includes('sessionProjections'))
+
+  const grouped = await delegate.execute(Object.freeze({
+    library_id: '', group_id: 'pair', slot: 'first', prompt: 'task two', description: '',
+    provider: '', model: '', reasoning_effort: '',
+  }), EXEC)
+  assert.deepEqual(grouped, {
+    kind: 'activation', library_id: 'author', group_id: 'pair', slot: 'first', name: 'agent-3', subagentId: 'child-3',
+    provider: 'parent-provider', model: 'parent-model', reasoningEffort: 'high',
+  })
+  assert.equal(Object.hasOwn(host.subagentStarts[2].request, 'agentOptions'), false)
+  assert.equal(host.subagentStarts[2].request.label, 'pair/first [parent-model · high]')
+
+  const overrideWithEmptyEffort = await delegate.execute(Object.freeze({
+    library_id: 'author', group_id: '', slot: '', prompt: 'task three', description: '',
+    ...parentRoute, reasoning_effort: '',
+  }), EXEC)
+  assert.deepEqual(overrideWithEmptyEffort, {
+    kind: 'activation', library_id: 'author', name: 'agent-4', subagentId: 'child-4',
+    ...parentRoute, reasoningEffort: 'low',
+  })
+  assert.deepEqual(host.subagentStarts[3].request.agentOptions, { ...parentRoute, reasoningEffort: undefined })
+
+  const nullSlot = await delegate.execute(Object.freeze({
+    library_id: null, group_id: 'pair', slot: 'first', prompt: 'slot with nulls',
+    description: null, provider: null, model: null, reasoning_effort: null,
+  }), EXEC)
+  assert.deepEqual(nullSlot, {
+    kind: 'activation', group_id: 'pair', slot: 'first', library_id: 'author', name: 'agent-5', subagentId: 'child-5',
+    provider: 'parent-provider', model: 'parent-model', reasoningEffort: 'high',
+  })
+  await assert.rejects(() => delegate.execute({ library_id: 'author', prompt: null }, EXEC), /Argument "prompt" must be a string/)
+  await assert.rejects(() => delegate.execute({ library_id: 'author', prompt: 'hi', run_in_background: true }, EXEC), /run_in_background/)
+
+  for (const [bad, pattern] of [
+    [{ library_id: '', group_id: 'pair', slot: '', prompt: 'task' }, /requires exactly one slot/],
+    [{ library_id: '', group_id: '', slot: 'first', prompt: 'task' }, /Specify either library_id/],
+    [{ library_id: 'author', group_id: 'pair', slot: '', prompt: 'task' }, /Specify either library_id/],
+    [{ library_id: '', group_id: '', slot: '', prompt: 'task' }, /Specify either library_id/],
+    [{ library_id: 'author', group_id: ' ', slot: ' ', prompt: 'task' }, /Specify either library_id/],
+    [{ library_id: 'author', prompt: 'task', provider: ' ', model: '', reasoning_effort: '' }, /provider.*model.*list_subagent_models/i],
+    [{ library_id: 'author', prompt: '' }, /non-empty prompt/],
+    [{ library_id: 'author', prompt: 'task', run_in_background: '' }, /Remove run_in_background/],
+    [{ library_id: 'author', prompt: 'task', extra: '' }, /Unknown arguments/],
+  ] as const) {
+    await assert.rejects(() => delegate.execute(bad, EXEC), pattern)
+  }
+  assert.equal(host.subagentStarts.length, 5)
 })
 
 test('model authorization applies to the exact pair before adapter lookup, with only the live parent route when there is no policy', async () => {
@@ -882,7 +993,7 @@ test('catalog edits, policy changes, direct and slot starts and command queries 
   })
   const initial = serialize()
   assert.match(initial, /Before delegating work, call `list_subagents`/)
-  assert.match(initial, /prefer `delegate` over ad-hoc `subagent` or `fork`/)
+  assert.match(initial, /prefer `delegate` over ad-hoc `subagent` or `subagent_fork`/)
   assert.match(initial, /requires non-empty `provider` and `model` together; call `list_subagent_models`/)
   assert.deepEqual([...host.tools.keys()], ['list_subagents', 'delegate'])
   const command = host.command.get('subagent')!
@@ -914,4 +1025,70 @@ test('catalog edits, policy changes, direct and slot starts and command queries 
   }
   host.tools.delete('list_subagents')
   assert.equal(section({ scope: AGENT }), '')
+})
+
+test('prompt section order, toolSet visibility, runtime depth context, and delegate ergonomic guards', async () => {
+  const host = makeHost({
+    profileName: 'desktop',
+    rosterFiles: groupFiles,
+    llmProviders: ['local', 'parent-provider'],
+    subagentProviders: ['spawn', 'fork'],
+    inheritingProviders: ['fork'],
+    hostMaxDepth: 1,
+    sessionProjections: allowParentRoute,
+    routeCheck: async route => ({ ...route, reasoningEffort: route.reasoningEffort ?? 'low' }),
+  })
+  assert.equal(host.sectionOrders.get('subagent-library'), 2810)
+
+  const section = host.section.get('subagent-library')!
+  assert.ok(section({ scope: AGENT, toolSet: { has: (name: string) => name === 'list_subagents' || name === 'delegate' } }))
+  assert.equal(section({ scope: AGENT, toolSet: { has: (name: string) => name === 'list_subagents' } }), '')
+
+  const depthCtx = host.promptContext.get('subagent-library:depth')!
+  assert.equal(depthCtx({ scope: AGENT, agent: { options: { subagentDepth: 0 } } }), '')
+  assert.match(depthCtx({ scope: AGENT, agent: { options: { subagentDepth: 1 } } }), /Delegation depth for `delegate`/)
+
+  const delegate = tool(host, 'delegate')
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'pair/first', prompt: 'hi' }, EXEC),
+    /available: author.*group_id and slot separately/,
+  )
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'hi', provider: 'local', model: 'local/m1' }, EXEC),
+    /without duplicating "local\/"/,
+  )
+
+  const trimmed = await delegate.execute({
+    library_id: 'author',
+    prompt: 'trimmed override',
+    description: 'line 1\n  line 2   ' + 'x'.repeat(200),
+    provider: ' parent-provider ',
+    model: ' parent-model ',
+    reasoning_effort: ' high ',
+  }, EXEC)
+  assert.equal((trimmed as { provider: string }).provider, 'parent-provider')
+  assert.equal((trimmed as { model: string }).model, 'parent-model')
+  assert.equal((trimmed as { reasoningEffort: string }).reasoningEffort, 'high')
+  const label = String(host.subagentStarts.at(-1)?.request.label)
+  assert.ok(!label.includes('\n'))
+  assert.ok(label.includes(' · line 1 line 2 '))
+  assert.ok(label.length <= 180)
+
+  // Fork route verification: if the fork transport never triggers agent/created, delegate rejects and disposes the child.
+  const lifecycle = new Context()
+  const unconfirmedHost = makeHost({
+    lifecycle,
+    profileName: 'desktop',
+    rosterFiles: { '/roster/forker.yaml': 'description: fork role\nsubagentProvider: fork\nprovider: local\nmodel: m1\n' },
+    llmProviders: ['local'],
+    subagentProviders: ['fork'],
+    inheritingProviders: ['fork'],
+    routeCheck: async route => route,
+  })
+  const forkDelegate = tool(unconfirmedHost, 'delegate')
+  await assert.rejects(
+    () => forkDelegate.execute({ library_id: 'forker', prompt: 'fork task' }, EXEC),
+    /did not confirm the requested launch model selection/,
+  )
+  assert.equal(unconfirmedHost.subagentDisposes.length, 1)
 })

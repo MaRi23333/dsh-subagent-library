@@ -5,6 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
 import { parse as parseYaml } from 'yaml'
@@ -16,7 +17,9 @@ import {
   parseEntryDocument,
   resolveEntriesDir,
   serializeEntry,
+  unlinkWithRetry,
   validateEntryId,
+  WIN_RETRY_DELAYS,
   writeEntryFile,
   type Entry,
   type FsPort,
@@ -50,6 +53,8 @@ test('roster unlock retries transient Windows locks and accepts an already absen
   const second = await lockRoster('/roster', fs)
   await unlink('/roster/.roster-write.lock')
   await second()
+  assert.equal(attempts, 3, 'already-absent lock skips redundant unlink retries')
+  await unlinkWithRetry('/roster/.roster-write.lock', fs)
   assert.equal(attempts, 4, 'ENOENT needs no retry')
 })
 
@@ -339,4 +344,250 @@ test('broken and case-colliding groups stay isolated while healthy groups remain
   assert.deepEqual(Object.keys(groups), ['ok'])
   assert.deepEqual(groupDiagnostics.map(d => d.id).sort(), ['broken', 'dual'])
   assert.equal(groups.ok.members[0].role, 'constructor')
+})
+
+test('resolveEntriesDir anchors default and relative paths to dshHome when provided', () => {
+  assert.equal(resolveEntriesDir(undefined, '/home/u', '/isolated/dsh'), path.join('/isolated/dsh', 'subagents'))
+  assert.equal(resolveEntriesDir('custom/roles', '/home/u', '/isolated/dsh'), path.join('/isolated/dsh', 'custom/roles'))
+  assert.equal(resolveEntriesDir('~/roles', '/home/u', '/isolated/dsh'), path.join('/home/u', 'roles'))
+  assert.equal(resolveEntriesDir('/abs/roles', '/home/u', '/isolated/dsh'), '/abs/roles')
+})
+
+test('lockRoster reclaims dead-PID locks, preserves aged live main/reap and foreign locks, and serializes concurrent writers', async () => {
+  const deadPidFs = makeMemFs({
+    '/roster/.roster-write.lock': JSON.stringify({ pid: process.pid + 12345, started: new Date().toISOString() }),
+  })
+  const unlockDead = await lockRoster('/roster', deadPidFs, 500, () => false)
+  assert.ok(deadPidFs.files()['/roster/.roster-write.lock'])
+  await unlockDead()
+  assert.equal(deadPidFs.files()['/roster/.roster-write.lock'], undefined)
+
+  // Aged live main lock owned by the current process must NEVER be reclaimed by age.
+  const agedOwnLock = JSON.stringify({ pid: process.pid, started: new Date(Date.now() - 10 * 60_000).toISOString(), token: 'own-live' })
+  const agedOwnFs = makeMemFs({ '/roster/.roster-write.lock': agedOwnLock })
+  await assert.rejects(() => lockRoster('/roster', agedOwnFs, 60, () => false), { code: 'ROSTER_BUSY' })
+  assert.equal(agedOwnFs.files()['/roster/.roster-write.lock'], agedOwnLock)
+
+  // Aged live main lock owned by another live PID must NEVER be reclaimed by age.
+  const agedPeerLock = JSON.stringify({ pid: process.pid + 1, started: '2020-01-01T00:00:00.000Z', token: 'peer-live' })
+  const liveFs = makeMemFs({ '/roster/.roster-write.lock': agedPeerLock })
+  await assert.rejects(() => lockRoster('/roster', liveFs, 60, () => true), { code: 'ROSTER_BUSY' })
+  assert.equal(liveFs.files()['/roster/.roster-write.lock'], agedPeerLock)
+
+  // Aged live .reap guard (current PID or another live PID) must NEVER be stolen, even alongside a dead main lock.
+  const deadMain = JSON.stringify({ pid: process.pid + 22222, started: '2020-01-01T00:00:00.000Z' })
+  for (const [reapPid, aliveFn] of [
+    [process.pid, () => false],
+    [process.pid + 33333, (pid: number) => pid === process.pid + 33333],
+  ] as const) {
+    const liveReap = JSON.stringify({ pid: reapPid, started: '2020-01-01T00:00:00.000Z', token: 'live-reaper' })
+    const liveReapFs = makeMemFs({
+      '/roster/.roster-write.lock': deadMain,
+      '/roster/.roster-write.lock.reap': liveReap,
+    })
+    await assert.rejects(() => lockRoster('/roster', liveReapFs, 60, aliveFn), { code: 'ROSTER_BUSY' })
+    assert.equal(liveReapFs.files()['/roster/.roster-write.lock'], deadMain, 'dead main lock must stay intact while a live reaper holds .reap')
+    assert.equal(liveReapFs.files()['/roster/.roster-write.lock.reap'], liveReap, 'live .reap lock must never be stolen by age')
+  }
+
+  // A .reap guard left behind by a provably dead PID is recovered along with the dead main lock.
+  const deadReapFs = makeMemFs({
+    '/roster/.roster-write.lock': deadMain,
+    '/roster/.roster-write.lock.reap': JSON.stringify({ pid: process.pid + 44444, started: '2020-01-01T00:00:00.000Z' }),
+  })
+  const unlockAfterDeadReap = await lockRoster('/roster', deadReapFs, 500, () => false)
+  await unlockAfterDeadReap()
+  assert.equal(deadReapFs.files()['/roster/.roster-write.lock'], undefined)
+  assert.equal(deadReapFs.files()['/roster/.roster-write.lock.reap'], undefined)
+
+  // Locks from another machine (mismatched host fingerprint) or foreign non-JSON locks are never reclaimed.
+  const foreignHostLock = JSON.stringify({ pid: process.pid + 55555, host: 'other-host-fingerprint', started: '2020-01-01T00:00:00.000Z' })
+  const foreignHostFs = makeMemFs({ '/roster/.roster-write.lock': foreignHostLock })
+  await assert.rejects(() => lockRoster('/roster', foreignHostFs, 60, () => false), { code: 'ROSTER_BUSY' })
+  assert.equal(foreignHostFs.files()['/roster/.roster-write.lock'], foreignHostLock)
+
+  const foreignFs = makeMemFs({ '/roster/.roster-write.lock': 'another host' })
+  await assert.rejects(() => lockRoster('/roster', foreignFs, 60, () => false), { code: 'ROSTER_BUSY' })
+  assert.equal(foreignFs.files()['/roster/.roster-write.lock'], 'another host')
+
+  // Concurrent live writers must serialize cleanly even when the first lock's timestamp is aged.
+  const agedConcurrentFs = makeMemFs()
+  const unlockFirst = await lockRoster('/roster', agedConcurrentFs, 500)
+  const backdated = JSON.stringify({ ...JSON.parse(agedConcurrentFs.files()['/roster/.roster-write.lock']!), started: '2020-01-01T00:00:00.000Z' })
+  const rawRead = agedConcurrentFs.readFile.bind(agedConcurrentFs)
+  const originalPayload = agedConcurrentFs.files()['/roster/.roster-write.lock']!
+  // Simulate slow I/O / sleep resume: expose an aged started timestamp while holder 1 is still active, then release.
+  let firstActive = true
+  let secondEnteredWhileFirstActive = false
+  let firstReleased = false
+  const origWrite = agedConcurrentFs.writeFile.bind(agedConcurrentFs)
+  const slowFs: FsPort = {
+    ...agedConcurrentFs,
+    async readFile(filePath) {
+      const buf = await rawRead(filePath)
+      if (!firstReleased && filePath.replaceAll('\\', '/') === '/roster/.roster-write.lock' && buf.toString('utf8') === originalPayload) {
+        return Buffer.from(backdated, 'utf8')
+      }
+      return buf
+    },
+    writeFile: origWrite,
+  }
+  const secondPromise = lockRoster('/roster', slowFs, 1000).then(async unlockSecond => {
+    if (firstActive) secondEnteredWhileFirstActive = true
+    await unlockSecond()
+  })
+  await new Promise(resolve => setTimeout(resolve, 90))
+  assert.equal(secondEnteredWhileFirstActive, false, 'second writer must not steal an aged lock held by an active writer')
+  firstActive = false
+  firstReleased = true
+  await unlockFirst()
+  await secondPromise
+  assert.equal(agedConcurrentFs.files()['/roster/.roster-write.lock'], undefined)
+
+  const base = makeMemFs()
+  let epermOnce = true
+  const winFlaky: FsPort = {
+    ...base,
+    async writeFile(filePath, data, flag) {
+      if (flag === 'wx' && epermOnce) {
+        epermOnce = false
+        throw Object.assign(new Error('EPERM: transient NTFS lock'), { code: 'EPERM' })
+      }
+      return base.writeFile(filePath, data, flag)
+    },
+  }
+  const unlockWin = await lockRoster('/roster', winFlaky, 500)
+  await unlockWin()
+  assert.equal(base.files()['/roster/.roster-write.lock'], undefined)
+
+  // Dead lock whose unlink fails permanently must honor waitMs (never hang) and leave no .reap files.
+  const stuckBase = makeMemFs({
+    '/roster/.roster-write.lock': JSON.stringify({ pid: process.pid + 54321, started: '2020-01-01T00:00:00.000Z' }),
+  })
+  const stuckFs: FsPort = {
+    ...stuckBase,
+    async unlink(filePath) {
+      if (filePath.replaceAll('\\', '/') === '/roster/.roster-write.lock') {
+        throw Object.assign(new Error('EACCES: locked'), { code: 'EACCES' })
+      }
+      return stuckBase.unlink(filePath)
+    },
+  }
+  await assert.rejects(() => lockRoster('/roster', stuckFs, 0, () => false), { code: 'ROSTER_BUSY' })
+  assert.deepEqual(
+    Object.keys(stuckBase.files()).filter(name => name.includes('.reap')),
+    [],
+    'reap guard must be cleaned up on failure',
+  )
+
+  // Two concurrent callers racing to reap dead main + dead legacy .reap + dead gen-0 .reap must serialize (maxOverlap === 1).
+  const deadMainHash = createHash('sha256').update(deadMain).digest('hex').slice(0, 12)
+  const deadGen0 = JSON.stringify({ pid: process.pid + 66666, started: '2020-01-01T00:00:00.000Z' })
+  const raceFs = makeMemFs({
+    '/roster/.roster-write.lock': deadMain,
+    '/roster/.roster-write.lock.reap': JSON.stringify({ pid: process.pid + 77777, started: '2020-01-01T00:00:00.000Z' }),
+    [`/roster/.roster-write.lock.reap.${deadMainHash}.0`]: deadGen0,
+  })
+  let inCritical = 0
+  let maxOverlap = 0
+  const raceReadOrig = raceFs.readFile.bind(raceFs)
+  let readGateCount = 0
+  let releaseReadGate: (() => void) | undefined
+  const readGate = new Promise<void>(resolve => { releaseReadGate = resolve })
+  const interleavedRaceFs: FsPort = {
+    ...raceFs,
+    async readFile(filePath) {
+      const buf = await raceReadOrig(filePath)
+      if (filePath.replaceAll('\\', '/').endsWith(`.reap.${deadMainHash}.0`)) {
+        readGateCount += 1
+        if (readGateCount === 2) releaseReadGate?.()
+        await Promise.race([readGate, new Promise(resolve => setTimeout(resolve, 60))])
+      }
+      return buf
+    },
+  }
+  const runWriter = async () => {
+    const unlock = await lockRoster('/roster', interleavedRaceFs, 1500, pid => pid === process.pid)
+    inCritical += 1
+    maxOverlap = Math.max(maxOverlap, inCritical)
+    await new Promise(resolve => setTimeout(resolve, 40))
+    inCritical -= 1
+    await unlock()
+  }
+  await Promise.all([runWriter(), runWriter()])
+  assert.equal(maxOverlap, 1, 'concurrent dead-reap race must never admit two concurrent lock holders')
+  assert.deepEqual(raceFs.files(), {})
+
+  // Mid-retry live takeover safety: if a new live writer replaces a dead lock during transient EPERM backoff, reaper must NOT unlink it.
+  const takeoverBase = makeMemFs({ '/roster/.roster-write.lock': deadMain })
+  const replacementLive = JSON.stringify({ pid: process.pid, started: new Date().toISOString(), token: 'external-live' })
+  let injectedTakeover = false
+  const takeoverFs: FsPort = {
+    ...takeoverBase,
+    async unlink(filePath) {
+      if (!injectedTakeover && filePath.replaceAll('\\', '/') === '/roster/.roster-write.lock') {
+        injectedTakeover = true
+        await takeoverBase.unlink(filePath)
+        await takeoverBase.writeFile(filePath, replacementLive, 'wx')
+        throw Object.assign(new Error('EPERM: transient'), { code: 'EPERM' })
+      }
+      return takeoverBase.unlink(filePath)
+    },
+  }
+  await assert.rejects(() => lockRoster('/roster', takeoverFs, 120, pid => pid === process.pid), { code: 'ROSTER_BUSY' })
+  assert.equal(takeoverBase.files()['/roster/.roster-write.lock'], replacementLive, 'reaper retry must re-verify bytes and preserve new live lock')
+  assert.deepEqual(Object.keys(takeoverBase.files()).filter(name => name.includes('.reap')), [])
+
+  // Finally cleanup of .reap retries transient Windows readFile EPERM/EBUSY so live .reap is never orphaned.
+  const flakyReapBase = makeMemFs({ '/roster/.roster-write.lock': deadMain })
+  const flakyReapRead = flakyReapBase.readFile.bind(flakyReapBase)
+  let reapFinallyReadErrors = 2
+  const flakyReapFs: FsPort = {
+    ...flakyReapBase,
+    async readFile(filePath) {
+      if (filePath.replaceAll('\\', '/').includes(`.reap.${deadMainHash}.`) && reapFinallyReadErrors > 0) {
+        reapFinallyReadErrors -= 1
+        throw Object.assign(new Error('EBUSY: AV scan'), { code: reapFinallyReadErrors === 1 ? 'EPERM' : 'EBUSY' })
+      }
+      return flakyReapRead(filePath)
+    },
+  }
+  const unlockAfterFlakyReap = await lockRoster('/roster', flakyReapFs, 500, () => false)
+  assert.equal(reapFinallyReadErrors, 0)
+  assert.deepEqual(Object.keys(flakyReapBase.files()).filter(name => name.includes('.reap')), [])
+  await unlockAfterFlakyReap()
+  assert.deepEqual(flakyReapBase.files(), {})
+
+  // Persistent EPERM during unlock() must stop after exactly WIN_RETRY_DELAYS.length + 1 attempts (no nested 5x5 amplification).
+  const capFs = makeMemFs()
+  const unlockCap = await lockRoster('/roster', capFs, 500)
+  let capUnlinks = 0
+  capFs.unlink = async () => {
+    capUnlinks += 1
+    throw Object.assign(new Error('EPERM: stuck'), { code: 'EPERM' })
+  }
+  await assert.rejects(() => unlockCap(), { code: 'EPERM' })
+  assert.equal(capUnlinks, WIN_RETRY_DELAYS.length + 1)
+
+  // Real defaultIsProcessAlive (no custom callback): recovers provably non-existent OS PID, fails closed on >INT32_MAX PID.
+  const defaultDeadFs = makeMemFs({
+    '/roster/.roster-write.lock': JSON.stringify({ pid: 99_999_997, started: '2020-01-01T00:00:00.000Z' }),
+  })
+  const unlockDefaultDead = await lockRoster('/roster', defaultDeadFs, 500)
+  await unlockDefaultDead()
+  assert.deepEqual(defaultDeadFs.files(), {})
+
+  const overflowPidLock = JSON.stringify({ pid: 0x80000000, started: '2020-01-01T00:00:00.000Z' })
+  const overflowPidFs = makeMemFs({ '/roster/.roster-write.lock': overflowPidLock })
+  await assert.rejects(() => lockRoster('/roster', overflowPidFs, 60), { code: 'ROSTER_BUSY' })
+  assert.equal(overflowPidFs.files()['/roster/.roster-write.lock'], overflowPidLock)
+
+  // Non-transient ENOTDIR must fail fast without sleeping through retry delays.
+  const delays: number[] = []
+  const enotdirFs: FsPort = {
+    ...makeMemFs(),
+    async unlink() { throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' }) },
+  }
+  await assert.rejects(() => unlinkWithRetry('/roster/_profiles/README.txt/a.yaml', enotdirFs, async ms => { delays.push(ms) }), { code: 'ENOTDIR' })
+  assert.deepEqual(delays, [])
 })

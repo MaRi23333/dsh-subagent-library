@@ -17,7 +17,8 @@ const TOKEN = {
   warn: 'var(--dsw-alias-state-warn-label, #b45309)',
   warnSoft: 'var(--dsw-alias-state-warn-tertiary, rgba(217,119,6,0.12))',
   danger: 'var(--dsw-alias-state-error-primary, #dc2626)',
-  dangerSoft: 'var(--dsw-alias-state-error-secondary, rgba(220,38,38,0.12))',
+  dangerSoft: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 12%, transparent)',
+  dangerBorder: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 32%, transparent)',
 } as const
 
 const MONO = 'ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", Menlo, monospace'
@@ -105,6 +106,11 @@ export const S = {
     lineHeight: 1.5, padding: '6px 9px',
     borderRadius: 7, background: 'transparent', color: 'inherit',
   },
+  textInput: {
+    width: '100%', minHeight: 35, boxSizing: 'border-box', fontSize: 13, fontFamily: 'inherit',
+    lineHeight: 1.5, padding: '6px 9px',
+    borderRadius: 7, background: 'transparent', color: 'inherit',
+  },
   prose: {
     width: '100%', minHeight: 64, boxSizing: 'border-box', fontSize: 13, fontFamily: 'inherit',
     lineHeight: 1.7, padding: '8px 10px',
@@ -113,7 +119,7 @@ export const S = {
   },
   button,
   primary: { ...button, padding: '5px 13px', border: '1px solid transparent', background: TOKEN.accentFill, color: '#fff' },
-  danger: { ...button, border: `1px solid ${TOKEN.dangerSoft}`, color: TOKEN.danger },
+  danger: { ...button, border: `1px solid ${TOKEN.dangerBorder}`, color: TOKEN.danger },
   ghost: { ...button, border: '1px solid transparent', color: TOKEN.muted },
   hint: { fontSize: 11.5, lineHeight: 1.65, color: TOKEN.muted, margin: 0, overflowWrap: 'anywhere' },
   empty: { padding: '28px 16px', textAlign: 'center', fontSize: 13, lineHeight: 1.7, color: TOKEN.muted, border: `1px dashed ${TOKEN.border}`, borderRadius: 10 },
@@ -130,7 +136,6 @@ export const BANNER = {
 
 /** Scoped styles travel with the client bundle; no extra host CSS loader. */
 export const SETTINGS_CSS = `
-:is(:has(> .dsh-library), :has(> * > .dsh-library)) { scrollbar-gutter: stable; }
 .dsh-library *, .dsh-library *::before { box-sizing: border-box; }
 .dsh-library button:disabled { cursor: default !important; opacity: .48; }
 .dsh-library :is(button, summary):focus-visible {
@@ -171,7 +176,7 @@ export const SETTINGS_CSS = `
 .dsh-library .library-tabs button[aria-selected=true] { color: ${TOKEN.accent}; border-bottom-color: currentColor; }
 .dsh-library .library-tab-count {
   display: inline-flex; align-items: center; justify-content: center;
-  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px;
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; corner-shape: round;
   font-size: 11px; font-weight: 550; line-height: 1;
   background: ${TOKEN.inset}; color: ${TOKEN.muted};
   transition: background-color 140ms ease, color 140ms ease;
@@ -180,7 +185,7 @@ export const SETTINGS_CSS = `
   background: ${TOKEN.accentSoft}; color: ${TOKEN.accent};
 }
 .dsh-library .library-tab-dot {
-  width: 6px; height: 6px; border-radius: 50%; background: ${TOKEN.warn}; flex: none;
+  width: 6px; height: 6px; border-radius: 50%; corner-shape: round; background: ${TOKEN.warn}; flex: none;
 }
 .dsh-library .dsh-library-card {
   min-width: 0; border: 1px solid ${TOKEN.border}; border-radius: 12px;
@@ -351,16 +356,16 @@ export const SETTINGS_CSS = `
 .dsh-library .library-compare dl { margin: 5px 0 0; }
 .dsh-library .library-compare dt, .dsh-library .library-compare dd { display: inline; margin: 0; }
 .dsh-library .library-compare dt { font-weight: 600; margin-inline-end: 5px; }
-.dsh-library select option { background: ${TOKEN.surface}; color: ${TOKEN.primary}; }
+.dsh-library select option { background: var(--dsw-alias-bg-base, Canvas); color: ${TOKEN.primary}; }
 .dsh-library-switch {
   appearance: none; position: relative; display: inline-block; flex: none;
   width: 30px; height: 18px; margin: 0; border: 1px solid ${TOKEN.borderStrong};
-  border-radius: 999px; background: ${TOKEN.hover}; cursor: pointer;
+  border-radius: 999px; corner-shape: round; background: ${TOKEN.hover}; cursor: pointer;
   transition: background-color 160ms ease, border-color 160ms ease;
 }
 .dsh-library-switch::before {
   content: ''; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
-  border-radius: 50%; background: ${TOKEN.muted};
+  border-radius: 50%; corner-shape: round; background: ${TOKEN.muted};
   transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), background-color 160ms ease;
 }
 .dsh-library-switch:checked { background: ${TOKEN.accentFill}; border-color: transparent; }

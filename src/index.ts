@@ -150,8 +150,11 @@ export function apply(ctx: Context, config: Config) {
           },
           isWritable: () => svc.writable !== false,
         }
+        settingsFailure = undefined
+        sctx.effect(() => () => { settings = undefined; settingsFailure = undefined })
       } catch (error) {
         settingsFailure = `subagent-library 设置段注册失败：${String(error)}。请检查存储的 subagent-library 配置段（常见：description 缺失、entries 写成数组、YAML 布尔/字符串误写）。`
+        sctx.effect(() => () => { settingsFailure = undefined })
       }
       return
     }
@@ -265,6 +268,8 @@ export function apply(ctx: Context, config: Config) {
         },
         isWritable: () => svc.writable !== false,
       }
+      settingsFailure = undefined
+      sctx.effect(() => () => { settings = undefined; settingsFailure = undefined })
       return
     }
     // Neither generation detected: the seam stays undefined and every
@@ -278,7 +283,10 @@ export function apply(ctx: Context, config: Config) {
   // unset / clear-legacy.
   ctx.inject(['settings', 'configEditor'], (ectx: Context) => {
     const editor = (ectx as unknown as Record<string, unknown>).configEditor as ConfigEditorHost | undefined
-    if (editor !== undefined) configEditorHost = editor
+    if (editor !== undefined) {
+      configEditorHost = editor
+      ectx.effect(() => () => { if (configEditorHost === editor) configEditorHost = undefined })
+    }
   })
   /** Library entries restricted to schema-consistent ids: a hand-written key
    *  like `k3_reviewer` passes z.dict (any string key) but can never be
@@ -341,6 +349,12 @@ export function apply(ctx: Context, config: Config) {
     const reason = profilePathProblem(name)
     return reason === undefined ? { kind: 'ready', name } : { kind: 'unsafe', name, reason }
   }
+  const currentDshHome = (): string | undefined => {
+    const home = (ctx.get('profileContext') as { home?: unknown } | undefined)?.home
+    return typeof home === 'string' && home.trim() !== '' ? home.trim() : undefined
+  }
+  const entriesDirOf = (entriesDir: string | undefined): string =>
+    resolveEntriesDir(entriesDir, undefined, currentDshHome())
   /** Provider ids registered in THIS process. Undefined when the host has no
    *  `llm` service — a missing list must not be treated as "no providers",
    *  or every shared route would be dropped. */
@@ -404,7 +418,8 @@ export function apply(ctx: Context, config: Config) {
         message: `${state.reason}。本 profile 不会把模型路由写进共享名册；未注册的共享 provider 仍不会被调用。`,
       })
     } else if (maintain) {
-      await deleteOrphanOverlays(lib.view.dir, lib.view.listing, lib.view.presentIds, fsPort())
+      const legacyIds = new Set(Object.keys(cfg.entries ?? {}).filter(id => !validateEntryId(id)))
+      await deleteOrphanOverlays(lib.view.dir, lib.view.listing, lib.view.presentIds, fsPort(), legacyIds)
     }
     for (const [id, row] of Object.entries(lib.view.entries)) {
       let overlay = undefined
@@ -459,29 +474,36 @@ export function apply(ctx: Context, config: Config) {
   }
   const loadEffective = async (): Promise<EffectiveLibrary> => {
     const config = resolveConfig()
-    const dir = resolveEntriesDir(config.entriesDir)
+    const dir = entriesDirOf(config.entriesDir)
     const opened = await readEffective(false, config, dir)
     const { listing, presentIds } = opened.raw
+    const legacy = Object.keys(config.entries ?? {}).filter(id => !validateEntryId(id))
+    const legacyIds = new Set(legacy)
     let needsMaintenance = opened.staleProfileOverlay === true
     if (dir !== migratedDir && listing !== 'unreadable') {
-      const legacy = Object.keys(config.entries ?? {}).filter(id => !validateEntryId(id))
       if (legacy.length) {
         if (legacy.some(id => !presentIds.has(id)) || migrationFailure !== undefined) needsMaintenance = true
         else migratedDir = dir // Already seeded, including by another host.
       }
     }
     if (!needsMaintenance && opened.profile !== undefined && !opened.profileProblem) {
-      needsMaintenance = await hasOrphanOverlays(dir, listing, presentIds, fsPort())
+      needsMaintenance = await hasOrphanOverlays(dir, listing, presentIds, fsPort(), legacyIds)
     }
     if (!needsMaintenance) return opened
     // Re-read under the write lock before migrating or removing anything:
     // a concurrent writer can create a role or change its overlay after the probe.
-    let unlock
+    let unlock: (() => Promise<void>) | undefined
     try { unlock = await lockRoster(dir, fsPort(), 0) } catch { return opened }
+    let result = opened
     try {
       const latest = resolveConfig()
-      return resolveEntriesDir(latest.entriesDir) === dir ? await readEffective(true, latest, dir) : opened
-    } finally { await unlock() }
+      if (entriesDirOf(latest.entriesDir) === dir) result = await readEffective(true, latest, dir)
+    } catch {
+      return opened
+    } finally {
+      await unlock().catch(() => { /* best effort unlock on read-triggered maintenance */ })
+    }
+    return result
   }
   const routeNoteText = (lib: EffectiveLibrary, id: string): string | undefined => {
     const note = lib.notes[id]
@@ -514,16 +536,20 @@ export function apply(ctx: Context, config: Config) {
   const readJsonBody = async (req: IncomingMessage): Promise<BodyRead> => {
     const chunks: Buffer[] = []
     let size = 0
-    for await (const chunk of req) {
-      const buffer = chunk as Buffer
-      size += buffer.length
-      if (size > MAX_BODY_BYTES) return { ok: false, error: 'too-large' }
-      chunks.push(buffer)
+    try {
+      for await (const chunk of req) {
+        const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer
+        size += buffer.length
+        if (size > MAX_BODY_BYTES) return { ok: false, error: 'too-large' }
+        chunks.push(buffer)
+      }
+    } catch {
+      return { ok: false, error: 'bad-json' }
     }
     if (chunks.length === 0) return { ok: true, body: {} }
     try {
       const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-      return typeof parsed === 'object' && parsed !== null
+      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
         ? { ok: true, body: parsed as Record<string, unknown> }
         : { ok: false, error: 'bad-json' }
     } catch {
@@ -541,7 +567,12 @@ export function apply(ctx: Context, config: Config) {
     res.end(body)
   }
 
-  // Cross-origin write protection (same posture as dsh-plugin-fish-tts).
+  const isLoopbackHost = (hostname: string): boolean => {
+    const lower = hostname.toLowerCase()
+    return lower === '127.0.0.1' || lower === 'localhost' || lower === '::1' || lower === '[::1]'
+  }
+
+  // Cross-origin write protection: normalize authority case and default ports (:80/:443).
   const guardWrite = (req: IncomingMessage, res: ServerResponse): boolean => {
     const contentType = (req.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase()
     if (contentType !== 'application/json') {
@@ -550,17 +581,35 @@ export function apply(ctx: Context, config: Config) {
     }
     const origin = req.headers.origin
     if (origin !== undefined) {
-      let originHost = ''
-      try {
-        originHost = new URL(origin).host
-      } catch {
-        originHost = ''
+      let originUrl: URL | undefined
+      if (!origin.endsWith('/')) {
+        try {
+          const parsed = new URL(origin)
+          if (
+            (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+            && parsed.username === '' && parsed.password === ''
+            && parsed.pathname === '/' && parsed.search === '' && parsed.hash === ''
+          ) originUrl = parsed
+        } catch {
+          originUrl = undefined
+        }
       }
-      const hostHeader = req.headers.host ?? ''
-      const sameOrigin = originHost !== '' && originHost === hostHeader
-      const loopback = originHost.startsWith('127.0.0.1:')
-        || originHost.startsWith('localhost:')
-        || originHost.startsWith('[::1]:')
+      let hostUrl: URL | undefined
+      const rawHost = req.headers.host?.trim() ?? ''
+      if (originUrl !== undefined && rawHost !== '' && !/[\s/@?#]/.test(rawHost)) {
+        try {
+          const parsed = new URL(`${originUrl.protocol}//${rawHost}`)
+          if (parsed.username === '' && parsed.password === '' && parsed.pathname === '/' && parsed.search === '' && parsed.hash === '') {
+            hostUrl = parsed
+          }
+        } catch {
+          hostUrl = undefined
+        }
+      }
+      const sameOrigin = originUrl !== undefined && hostUrl !== undefined
+        && originUrl.host.toLowerCase() === hostUrl.host.toLowerCase()
+      const loopback = originUrl !== undefined && hostUrl !== undefined
+        && isLoopbackHost(originUrl.hostname) && isLoopbackHost(hostUrl.hostname)
       if (!sameOrigin && !loopback) {
         sendJson(res, 403, { ok: false, error: 'cross-origin-forbidden' })
         return false
@@ -850,11 +899,11 @@ export function apply(ctx: Context, config: Config) {
         let response: Record<string, unknown>
         let status = 200
         const config = { ...resolveConfig() }
-        const dir = resolveEntriesDir(config.entriesDir)
+        const dir = entriesDirOf(config.entriesDir)
         // A settings write may replace the legacy section. Refresh it only for this locked directory.
         const latestConfig = () => {
           const latest = resolveConfig()
-          return resolveEntriesDir(latest.entriesDir) === dir ? latest : config
+          return entriesDirOf(latest.entriesDir) === dir ? latest : config
         }
         try {
           const unlock = await lockRoster(dir, fsPort())

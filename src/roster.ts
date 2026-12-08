@@ -115,14 +115,18 @@ const isEnoent = (error: unknown): boolean =>
 const defaultDelay = (ms: number): Promise<void> =>
   new Promise((resolve) => { setTimeout(resolve, ms) })
 
-/** Expand `~`, anchor relative paths at `~/.dsh`, keep absolutes as-is. */
-export function resolveEntriesDir(entriesDir: string | undefined, home = homedir()): string {
+export const WIN_RETRY_DELAYS = [50, 150, 300, 500] as const
+const TRANSIENT_UNLINK_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EMFILE', 'ENFILE'])
+
+/** Expand `~`, anchor relative paths at DSH_HOME (or `~/.dsh`), keep absolutes as-is. */
+export function resolveEntriesDir(entriesDir: string | undefined, home = homedir(), dshHome?: string): string {
+  const base = dshHome?.trim() ? dshHome.trim() : nodePath.join(home, '.dsh')
   const raw = entriesDir?.trim()
-  if (raw === undefined || raw === '') return nodePath.join(home, '.dsh', 'subagents')
+  if (raw === undefined || raw === '') return nodePath.join(base, 'subagents')
   const expanded = raw === '~' || raw.startsWith('~/') || raw.startsWith('~\\')
     ? nodePath.join(home, raw.slice(2))
     : raw
-  return nodePath.isAbsolute(expanded) ? expanded : nodePath.join(home, '.dsh', expanded)
+  return nodePath.isAbsolute(expanded) ? expanded : nodePath.join(base, expanded)
 }
 
 const stripBom = (text: string): string =>
@@ -260,8 +264,10 @@ export async function unlinkWithRetry(
       return
     } catch (error) {
       if (isEnoent(error)) return
-      if (attempt >= 2) throw error
-      await delay(50 * 3 ** attempt)
+      const code = (error as { code?: unknown }).code
+      const transient = typeof code === 'string' && TRANSIENT_UNLINK_CODES.has(code)
+      if (!transient || attempt >= WIN_RETRY_DELAYS.length) throw error
+      await delay(WIN_RETRY_DELAYS[attempt]!)
     }
   }
 }
@@ -299,11 +305,11 @@ export async function writeYamlFile(dir: string, id: string, contents: string, f
       await fsp.rename(temp, target)
       break
     } catch (error) {
-      if (attempt >= 2) {
-        await fsp.unlink(temp).catch(() => { /* best effort cleanup */ })
+      if (attempt >= WIN_RETRY_DELAYS.length) {
+        await unlinkWithRetry(temp, fsp, wait).catch(() => { /* best effort cleanup */ })
         throw error
       }
-      await wait(50 * 3 ** attempt)
+      await wait(WIN_RETRY_DELAYS[attempt]!)
     }
   }
 }
@@ -312,11 +318,7 @@ export async function writeYamlFile(dir: string, id: string, contents: string, f
  *  a missing file is already the desired state (SUB-ROSTER-YML-001). */
 export async function deleteEntryFile(dir: string, id: string, fsp: FsPort = nodeFsPort): Promise<void> {
   for (const name of entryFileNames(id)) {
-    try {
-      await fsp.unlink(nodePath.join(dir, name))
-    } catch (error) {
-      if (!isEnoent(error)) throw error
-    }
+    await unlinkWithRetry(nodePath.join(dir, name), fsp)
   }
 }
 

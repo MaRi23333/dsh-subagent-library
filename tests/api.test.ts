@@ -857,3 +857,53 @@ test('two plugin instances sharing a directory serialize concurrent group creati
   if (files['/roster/_groups/crew.yaml']) assert.ok(files['/roster/worker.yaml'])
   assert.equal(files['/roster/.roster-write.lock'], undefined)
 })
+
+test('guardWrite normalizes default ports and host casing, and rejects non-HTTP or foreign origins', async () => {
+  const host = hostWith()
+  for (const headers of [
+    { origin: 'https://dsh.example.com', host: 'dsh.example.com:443' },
+    { origin: 'https://dsh.example.com:443', host: 'DSH.EXAMPLE.COM' },
+    { origin: 'http://dsh.example.com:80', host: 'dsh.example.com' },
+    { origin: 'http://localhost', host: '127.0.0.1:3080' },
+  ]) {
+    const ok = await postJson(host.web, { op: 'save', entries: { 'good-entry': { ...ENTRY } } }, headers)
+    assert.equal(ok.status, 200, `expected 200 for ${JSON.stringify(headers)}, got ${ok.status}: ${ok.body}`)
+  }
+  for (const headers of [
+    { origin: 'file://', host: '127.0.0.1:3080' },
+    { origin: 'null', host: '127.0.0.1:3080' },
+    { origin: 'https://evil.example.com', host: 'dsh.example.com:443' },
+    { origin: 'http://dsh.example.com:443', host: 'dsh.example.com' },
+    { origin: 'http://localhost', host: 'dsh.example.com' },
+    { origin: 'http://127.0.0.1:3000', host: 'dsh.example.com:443' },
+    { origin: 'https://evil@dsh.example.com', host: 'dsh.example.com' },
+    { origin: 'https://dsh.example.com/', host: 'dsh.example.com' },
+    { origin: 'https://dsh.example.com/path', host: 'dsh.example.com' },
+    { origin: 'https://dsh.example.com', host: 'evil@dsh.example.com' },
+  ]) {
+    const blocked = await postJson(host.web, { op: 'save', entries: { 'good-entry': { ...ENTRY } } }, headers)
+    assert.equal(blocked.status, 403, `expected 403 for ${JSON.stringify(headers)}, got ${blocked.status}`)
+    assert.equal(jsonBody(blocked)['error'], 'cross-origin-forbidden')
+  }
+})
+
+test('POST rejects JSON arrays as bad-json', async () => {
+  const host = hostWith()
+  const res = await postJson(host.web, '[]')
+  assert.equal(res.status, 400)
+  assert.equal(jsonBody(res)['error'], 'bad-json')
+})
+
+test('default entriesDir uses profileContext.home when entriesDir is unset', async () => {
+  const host = makeHost({
+    rosterDir: '',
+    profileName: 'web',
+    profileHome: '/isolated-dsh',
+    rosterFiles: { '/isolated-dsh/subagents/worker.yaml': 'description: isolated role\n' },
+  })
+  const res = await dispatch(host.web, API_PATH)
+  assert.equal(res.status, 200)
+  const body = jsonBody(res)
+  assert.equal(String(body['dir']).replaceAll('\\', '/'), '/isolated-dsh/subagents')
+  assert.deepEqual(Object.keys(body['entries'] as Record<string, unknown>), ['worker'])
+})

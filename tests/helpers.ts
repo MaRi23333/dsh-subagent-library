@@ -247,6 +247,7 @@ export interface HostOptions extends SettingsOptions {
   inheritingProviders?: string[]
   activationApi?: boolean
   profileName?: string
+  profileHome?: string
   llmProviders?: string[]
   providerCapabilities?: Record<string, boolean>
   hostMaxDepth?: number
@@ -275,6 +276,8 @@ export interface MockHost {
   subagentDisposes: string[]
   command: Map<string, (invocation: unknown) => Promise<{ kind: string, text: string }>>
   section: Map<string, (context: unknown) => string>
+  promptContext: Map<string, (context: unknown) => string>
+  sectionOrders: Map<string, number>
   servicesRead: string[]
   /** The in-memory FsPort the plugin was given (assert files written here). */
   fs: MemFs
@@ -372,6 +375,8 @@ export function makeHost(options: HostOptions = {}): MockHost {
   const subagentDisposes: MockHost['subagentDisposes'] = []
   const command: MockHost['command'] = new Map()
   const section: MockHost['section'] = new Map()
+  const promptContext: Map<string, (context: unknown) => string> = new Map()
+  const sectionOrders: Map<string, number> = new Map()
   const servicesRead: string[] = []
   /** The plugin registers TWO settings injects on ≥0.1.7 (seam +
    *  configEditor binding); the mock must fire ALL of them. */
@@ -380,7 +385,7 @@ export function makeHost(options: HostOptions = {}): MockHost {
   const applyConfig: Config = {
     subagentProvider: 'spawn',
     entries: options.baseEntries ?? {},
-    entriesDir: options.rosterDir ?? '/roster',
+    ...(options.rosterDir === '' ? {} : { entriesDir: options.rosterDir ?? '/roster' }),
   }
   const forms = makeFormsSettings(options, options.rosterDir ?? '/roster', applyConfig)
 
@@ -402,13 +407,28 @@ export function makeHost(options: HostOptions = {}): MockHost {
       if (deps.includes('webServer')) {
         cb({ webServer: web, effect: (fn: () => unknown) => fn() })
       }
+      if (deps.includes('commands')) {
+        cb({
+          commands: {
+            register: (spec: { name: string, handler: (input: unknown) => Promise<{ kind: string, text: string }> }) => command.set(spec.name, spec.handler),
+          },
+          effect: (fn: () => unknown) => fn(),
+        })
+      }
     },
     tools: {
       register: (tool: MockTool) => tools.set(tool.name, tool),
-      get: (name: string) => tools.get(name),
+      get: (name: string, _scope?: unknown, toolSet?: { has?: (toolName: string) => boolean }) =>
+        (!toolSet || toolSet.has?.(name) !== false) ? tools.get(name) : undefined,
     },
     systemPrompt: {
-      section: (spec: { name: string, text: (context: unknown) => string }) => section.set(spec.name, spec.text),
+      section: (spec: { name: string, order: number, text: (context: unknown) => string }) => {
+        section.set(spec.name, spec.text)
+        sectionOrders.set(spec.name, spec.order)
+      },
+      context: (spec: { name: string, text: (context: unknown) => string }) => promptContext.set(spec.name, spec.text),
+      getSectionOrder: (key: string) => key === 'TOOL_SUBAGENT' ? 2800 : undefined,
+      getContextOrder: (key: string) => key === 'SUBAGENT_DELEGATION' ? 500 : undefined,
     },
     subagents: {
       getProvider: (name: string) => providers.get(name),
@@ -438,7 +458,12 @@ export function makeHost(options: HostOptions = {}): MockHost {
         register: (spec: { name: string, handler: (input: unknown) => Promise<{ kind: string, text: string }> }) => command.set(spec.name, spec.handler),
       }
       if (name === 'agentTeam' && options.teams) return {}
-      if (name === 'profileContext' && options.profileName !== undefined) return { name: options.profileName }
+      if (name === 'profileContext' && (options.profileName !== undefined || options.profileHome !== undefined)) {
+        return {
+          ...(options.profileName !== undefined ? { name: options.profileName } : {}),
+          ...(options.profileHome !== undefined ? { home: options.profileHome } : {}),
+        }
+      }
       if (name === 'sessionProjections') return options.sessionProjections
       if (name === 'llm') return {
         ...(options.llmProviders === undefined ? {} : { listProviders: () => options.llmProviders!.map(id => ({ id, name: id })) }),
@@ -462,7 +487,7 @@ export function makeHost(options: HostOptions = {}): MockHost {
     : { settings, effect: (fn: () => unknown) => fn() }
   for (const cb of settingsCbs) cb(sctxFor)
 
-  return { web, tools, settings, forms, applyConfig, subagentStarts, subagentDisposes, command, section, servicesRead, fs }
+  return { web, tools, settings, forms, applyConfig, subagentStarts, subagentDisposes, command, section, promptContext, sectionOrders, servicesRead, fs }
 }
 
 export interface ReqOptions {

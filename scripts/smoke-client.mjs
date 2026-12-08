@@ -82,11 +82,16 @@ const { readView, readModels, subscribeModels, writeView } = section.spec.inject
 assert.deepEqual(await readModels(), groups)
 let modelRefreshes = 0
 const stopModels = subscribeModels(() => { modelRefreshes++ })
-remoteHandlers.get('llm/adapters-updated')?.()
-assert.equal(modelRefreshes, 1, 'adapter updates must notify active settings subscribers')
+for (const event of ['llm/adapters-updated', 'llm/models-updated', 'credentials/record-updated', 'credentials/reference-updated']) {
+  const before = modelRefreshes
+  remoteHandlers.get(event)?.()
+  assert.equal(modelRefreshes, before + 1, `${event} must notify active settings subscribers`)
+}
+remoteHandlers.get('settings/document-updated')?.('models', 1)
+assert.equal(modelRefreshes, 5, 'non-library settings updates must refresh model catalog')
 stopModels()
 remoteHandlers.get('llm/adapters-updated')?.()
-assert.equal(modelRefreshes, 1, 'unsubscribed listener must not fire')
+assert.equal(modelRefreshes, 5, 'unsubscribed listener must not fire')
 session.modelCatalog = async () => ({
   ok: true,
   value: {

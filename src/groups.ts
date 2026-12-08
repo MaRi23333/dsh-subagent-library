@@ -1,7 +1,8 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { parse, stringify } from 'yaml'
-import { deleteEntryFile, removeYmlSibling, unlinkWithRetry, validateEntryId, writeYamlFile, type FsPort, type RosterDiagnostic } from './roster.ts'
+import { deleteEntryFile, removeYmlSibling, validateEntryId, WIN_RETRY_DELAYS, writeYamlFile, type FsPort, type RosterDiagnostic } from './roster.ts'
 
 export interface GroupMember {
   slot: string
@@ -111,17 +112,184 @@ export async function writeGroup(dir: string, id: string, group: Group, fs: FsPo
 export const deleteGroup = (dir: string, id: string, fs: FsPort): Promise<void> =>
   deleteEntryFile(join(dir, '_groups'), id, fs)
 
-/** All participating hosts use the same exclusive file. A timeout never steals a live lock. */
-export async function lockRoster(dir: string, fs: FsPort, waitMs = 3000): Promise<() => Promise<void>> {
+const HOST_ID = createHash('sha256').update(`${process.platform}:${hostname()}`).digest('hex').slice(0, 16)
+const MAX_REAP_GENS = 16
+const TRANSIENT_LOCK_CODES = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY'])
+const TRANSIENT_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY', 'EMFILE', 'ENFILE'])
+
+function defaultIsProcessAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/**
+ * Return true only when the lock belongs to this host+platform (or a legacy lock without `host`)
+ * and its holder PID is provably dead. A live process's lock is never reclaimed by age.
+ */
+function isProvablyDeadLock(
+  raw: string,
+  isProcessAlive: (pid: number) => boolean,
+  currentHost = HOST_ID,
+): boolean {
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return false
+    const { pid, host, started } = parsed as { pid?: unknown, host?: unknown, started?: unknown }
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return false
+    if (typeof started !== 'string' || !Number.isFinite(Date.parse(started))) return false
+    if (host !== undefined && (typeof host !== 'string' || host !== currentHost)) return false
+    if (pid === process.pid) return false
+    return !isProcessAlive(pid)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Re-read and verify lock contents before every unlink attempt so retries on
+ * transient Windows errors never blindly delete a lock acquired by a new writer.
+ */
+async function unlinkVerified(
+  file: string,
+  shouldUnlink: (currentRaw: string) => boolean,
+  fs: FsPort,
+  maxRetries: number = WIN_RETRY_DELAYS.length,
+  throwOnError = false,
+): Promise<'unlinked' | 'mismatch' | 'absent' | 'failed'> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const current = (await fs.readFile(file)).toString('utf8')
+      if (!shouldUnlink(current)) return 'mismatch'
+      await fs.unlink(file)
+      return 'unlinked'
+    } catch (error) {
+      const errCode = (error as NodeJS.ErrnoException).code ?? ''
+      if (errCode === 'ENOENT') return 'absent'
+      if (!TRANSIENT_RETRY_CODES.has(errCode) || attempt >= maxRetries) {
+        if (throwOnError) throw error
+        return 'failed'
+      }
+      await new Promise(resolve => setTimeout(resolve, WIN_RETRY_DELAYS[attempt]!))
+    }
+  }
+}
+
+async function checkLegacyReap(
+  legacyReapFile: string,
+  fs: FsPort,
+  isProcessAlive: (pid: number) => boolean,
+): Promise<{ status: 'absent' } | { status: 'dead', raw: string } | { status: 'blocked' }> {
+  try {
+    const raw = (await fs.readFile(legacyReapFile)).toString('utf8')
+    return isProvablyDeadLock(raw, isProcessAlive) ? { status: 'dead', raw } : { status: 'blocked' }
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { status: 'absent' } : { status: 'blocked' }
+  }
+}
+
+/**
+ * Serialize dead-lock reclamation via append-only generational reap slots scoped
+ * to the observed dead main lock bytes. Dead `.reap` slots are never unlinked
+ * before acquiring mutual exclusion (`wx`), preventing TOCTOU double-reap races.
+ */
+async function tryReapDeadLock(
+  file: string,
+  observedRaw: string,
+  fs: FsPort,
+  isProcessAlive: (pid: number) => boolean,
+  reapUnlinkRetries: number,
+): Promise<boolean> {
+  const legacyReapFile = `${file}.reap`
+  const initialLegacy = await checkLegacyReap(legacyReapFile, fs, isProcessAlive)
+  if (initialLegacy.status === 'blocked') return false
+
+  const deadHash = createHash('sha256').update(observedRaw).digest('hex').slice(0, 12)
+  const slotPath = (gen: number): string => `${file}.reap.${deadHash}.${gen}`
+  const reapPayload = JSON.stringify({ pid: process.pid, host: HOST_ID, started: new Date().toISOString(), token: randomUUID() })
+
+  let acquiredSlot: string | undefined
+  const deadPredecessors: Array<{ path: string, raw: string }> = []
+  for (let gen = 0; gen < MAX_REAP_GENS; gen += 1) {
+    const candidate = slotPath(gen)
+    try {
+      await fs.writeFile(candidate, reapPayload, 'wx')
+      acquiredSlot = candidate
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') return false
+      try {
+        const slotRaw = (await fs.readFile(candidate)).toString('utf8')
+        if (!isProvablyDeadLock(slotRaw, isProcessAlive)) return false
+        deadPredecessors.push({ path: candidate, raw: slotRaw })
+      } catch {
+        return false
+      }
+    }
+  }
+  if (acquiredSlot === undefined) return false
+
+  try {
+    const legacy = await checkLegacyReap(legacyReapFile, fs, isProcessAlive)
+    if (legacy.status === 'blocked') return false
+    const outcome = await unlinkVerified(
+      file,
+      current => current === observedRaw && isProvablyDeadLock(current, isProcessAlive),
+      fs,
+      reapUnlinkRetries,
+    )
+    if (outcome !== 'unlinked') return false
+    // Clean up dead predecessor slots and dead legacy `.reap` only AFTER the dead main lock is gone.
+    for (const prev of deadPredecessors) {
+      await unlinkVerified(prev.path, current => current === prev.raw && isProvablyDeadLock(current, isProcessAlive), fs, WIN_RETRY_DELAYS.length)
+    }
+    if (legacy.status === 'dead') {
+      await unlinkVerified(legacyReapFile, current => current === legacy.raw && isProvablyDeadLock(current, isProcessAlive), fs, WIN_RETRY_DELAYS.length)
+    }
+    return true
+  } finally {
+    await unlinkVerified(acquiredSlot, current => current === reapPayload, fs, WIN_RETRY_DELAYS.length)
+  }
+}
+
+/** All participating hosts use the same exclusive file. Reclaims locks only when the holder PID is provably dead, never live locks. */
+export async function lockRoster(
+  dir: string,
+  fs: FsPort,
+  waitMs = 3000,
+  isProcessAlive: (pid: number) => boolean = defaultIsProcessAlive,
+): Promise<() => Promise<void>> {
   const file = join(dir, '.roster-write.lock')
   await fs.mkdir(dir, { recursive: true })
   const deadline = Date.now() + waitMs
+  const reapUnlinkRetries = waitMs > 0 ? WIN_RETRY_DELAYS.length : 0
+  let reapedOnce = false
   for (;;) {
+    const payload = JSON.stringify({ pid: process.pid, host: HOST_ID, started: new Date().toISOString(), token: randomUUID() })
     try {
-      await fs.writeFile(file, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }), 'wx')
-      return () => unlinkWithRetry(file, fs)
+      await fs.writeFile(file, payload, 'wx')
+      return async () => {
+        await unlinkVerified(file, current => current === payload, fs, WIN_RETRY_DELAYS.length, true)
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (!TRANSIENT_LOCK_CODES.has(code)) throw error
+      if (code === 'EEXIST' && !reapedOnce) {
+        let reaped = false
+        try {
+          const raw = (await fs.readFile(file)).toString('utf8')
+          if (isProvablyDeadLock(raw, isProcessAlive)) {
+            reaped = await tryReapDeadLock(file, raw, fs, isProcessAlive, reapUnlinkRetries)
+          }
+        } catch { /* lock disappeared or unreadable; fall through to deadline/retry */ }
+        if (reaped) {
+          reapedOnce = true
+          continue
+        }
+      }
       if (Date.now() >= deadline) throw Object.assign(new Error(`名册写锁正被占用：${file}。请重试；若宿主异常退出，确认无写入者后可移除该锁文件。`), { code: 'ROSTER_BUSY' })
       await new Promise(resolve => setTimeout(resolve, 35))
     }

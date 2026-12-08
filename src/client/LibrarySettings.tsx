@@ -21,13 +21,27 @@ type DialogState = { title: string; content: React.ReactNode; label: string; con
 
 function Modal({ dialog, close }: { dialog: DialogState; close: () => void }): React.ReactElement {
   const ref = useRef<HTMLDialogElement>(null)
+  const closeRef = useRef(close)
+  closeRef.current = close
   const id = useId()
   useEffect(() => {
     const node = ref.current
-    node?.showModal()
-    return () => { node?.close() }
+    if (!node) return
+    if (!node.open) node.showModal()
+    const doc = node.ownerDocument
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      closeRef.current()
+    }
+    doc.addEventListener('keydown', onKeyDown, true)
+    return () => {
+      doc.removeEventListener('keydown', onKeyDown, true)
+      if (node.open) node.close()
+    }
   }, [])
-  return <dialog className="library-dialog" ref={ref} aria-labelledby={id} onCancel={close}>
+  return <dialog className="library-dialog" ref={ref} aria-labelledby={id} onCancel={e => { e.preventDefault(); close() }}>
     <h3 id={id}>{dialog.title}</h3>{dialog.content}
     <div style={S.actions}><span style={S.spacer} />
       <Action action="cancel" autoFocus onClick={close}>取消</Action>
@@ -93,7 +107,7 @@ export function LibrarySettings({ readView, readModels, subscribeModels, writeVi
       })
       if (manual) setNotice({ text: '已读取当前配置。' })
     } catch (error) {
-      if (active.current && request === readNumber.current) setNotice({ text: String(error), error: true })
+      if (active.current && request === readNumber.current) setNotice({ text: error instanceof Error ? error.message : String(error), error: true })
     }
   }, [loadModels, readView])
   useEffect(() => {
@@ -177,7 +191,7 @@ export function LibrarySettings({ readView, readModels, subscribeModels, writeVi
         } else setNotice({ text: result.message ?? '配置发生变化，请刷新后重试。', error: true })
       }
     } catch (error) {
-      if (active.current) setNotice({ text: String(error), error: true })
+      if (active.current) setNotice({ text: error instanceof Error ? error.message : String(error), error: true })
     } finally {
       writing.current = false
       if (active.current) {
@@ -285,12 +299,12 @@ export function LibrarySettings({ readView, readModels, subscribeModels, writeVi
           const form = draft.form
           const open = Boolean(expanded[k])
           const isNew = id === NEW
-          const current = serverForm(view, tab, isNew ? form.id.trim() : id)
-          const collision = isNew && !!current
-          const stale = Boolean(draft.conflict || !equal(draft.base, current))
+          const current = isNew ? undefined : serverForm(view, tab, id)
+          const collision = isNew && Boolean(draft.conflict && serverForm(view, tab, form.id.trim()))
+          const stale = Boolean(draft.conflict || (!isNew && !equal(draft.base, current)))
           const dirty = !equal(draft.base, form)
           const refs = own(view.roleUsages, id) ?? []
-          const blocked = form.kind === 'groups' ? form.members.filter(m => memberState(view, form, m)).length : 0
+          const blocked = form.kind === 'groups' ? form.members.filter(m => memberState(view, form, m, isNew)).length : 0
           const savedRole = form.kind === 'roles' ? own(view.entries, id) : undefined
           const roleState = savedRole && savedRole.enabled !== false ? availability(savedRole) : ''
           const contentId = scope + tab + id
@@ -328,14 +342,14 @@ export function LibrarySettings({ readView, readModels, subscribeModels, writeVi
               <span aria-hidden="true" className="library-card-chevron" style={{ ...S.chevron, transform: open ? 'rotate(90deg)' : undefined }}>❯</span>
               <span className="library-card-title" style={S.titleRow}><strong style={form.kind === 'roles' ? S.id : undefined}>{isNew ? '新建' + label : form.kind === 'groups' ? form.name || id : id}</strong>
                 {dirty && !isNew && <span style={S.dirtyChip}>未保存</span>}{stale && <span style={S.dirtyChip}>版本冲突</span>}</span></button>
-              <label style={S.headToggle}><input className="dsh-library-switch" type="checkbox" role="switch" data-field="enabled" aria-label={label + '启用状态'}
+              <label style={S.headToggle}><input className="dsh-library-switch" type="checkbox" role="switch" data-field="enabled" aria-label={(isNew ? '新建' + label : id) + ' 启用状态'}
                 checked={form.enabled} disabled={readonly} onChange={e => toggleEnabled(e.target.checked)} />
                 {form.enabled ? '已启用' : '已停用'}</label></div>
             {!open && <div className="library-card-overview" style={S.overview}><p style={S.excerpt}>{form.description || '填写' + label + '的用途。'}</p>
               <div style={S.route}>{form.kind === 'groups'
                 ? <><span style={S.metaLabel}>{form.members.length} 名成员</span>
                   {form.members.slice(0, 6).map((m, idx) => {
-                    const mState = memberState(view, form, m)
+                    const mState = memberState(view, form, m, isNew)
                     const chipText = !m.slot || m.slot === m.role ? (m.role || m.slot || `成员 ${idx + 1}`) : `${m.slot} → ${m.role}`
                     return <span key={idx} className="library-member-chip" style={mState && form.enabled ? S.dirtyChip : S.glyph}>{chipText}</span>
                   })}
