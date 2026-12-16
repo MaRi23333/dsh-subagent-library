@@ -252,6 +252,8 @@ export interface HostOptions extends SettingsOptions {
   providerCapabilities?: Record<string, boolean>
   hostMaxDepth?: number
   externalOnly?: boolean
+  /** Exercise the pre-0.3 capability signal instead of `continuable: true`. */
+  legacyContinuable?: boolean
   teams?: boolean
   sessionProjections?: { stateOf?: (session: unknown, key: string) => unknown }
   routeCheck?: (config: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
@@ -393,7 +395,9 @@ export function makeHost(options: HostOptions = {}): MockHost {
   const providers = new Map(providerNames.map((providerName) => [providerName, {
     capabilities: { depthLimit: true, agentOptions: true, ...options.providerCapabilities },
     inheritsParentContext: options.inheritingProviders?.includes(providerName) ?? false,
-    ...(options.externalOnly ? {} : { prepareContinuable: () => Promise.resolve({}) }),
+    ...(options.externalOnly ? {} : options.legacyContinuable
+      ? { prepareContinuable: () => Promise.resolve({}) }
+      : { continuable: true }),
   }]))
 
   const ctx = {

@@ -6,6 +6,13 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 ## [Unreleased]
 
+## [0.4.4] — 2026-12-17
+
+### 修复 / Fixed
+
+- 修复 DSH `0.3.0-rc.2` 上已保存角色显示不可派遣的问题，继续兼容旧版宿主。
+  - Restore dispatch for saved roles on DSH `0.3.0-rc.2` while retaining compatibility with older hosts.
+
 ## [0.4.3] — 2026-12-08
 
 ### 修复 / Fixed
@@ -203,7 +210,8 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
-[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.0...v0.4.1

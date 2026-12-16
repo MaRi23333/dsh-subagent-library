@@ -778,6 +778,21 @@ test('a partial override uses the parent model at launch when it changes during 
   assert.equal(host.subagentStarts[0].request.label, 'worker [after-switch]')
 })
 
+test('0.3 continuable providers and older prepareContinuable providers both dispatch', async () => {
+  const modern = makeHost({ subagentProviders: ['spawn'], rosterFiles: groupFiles })
+  const [modernRow] = await tool(modern, 'list_subagents').execute({}, EXEC) as Array<{ id: string, launchable?: boolean }>
+  assert.equal(modernRow.id, 'author')
+  assert.equal(modernRow.launchable, true)
+  await tool(modern, 'delegate').execute({ library_id: 'author', prompt: 'task' }, EXEC)
+  assert.equal(modern.subagentStarts.length, 1)
+
+  const legacy = makeHost({ subagentProviders: ['spawn'], rosterFiles: groupFiles, legacyContinuable: true })
+  const [legacyRow] = await tool(legacy, 'list_subagents').execute({}, EXEC) as Array<{ launchable?: boolean }>
+  assert.equal(legacyRow.launchable, true)
+  await tool(legacy, 'delegate').execute({ library_id: 'author', prompt: 'task' }, EXEC)
+  assert.equal(legacy.subagentStarts.length, 1)
+})
+
 test('old hosts allow on-demand discovery and unsupported transports never start', async () => {
   for (const [extra, message] of [
     [{ activationApi: false }, /named activations/],

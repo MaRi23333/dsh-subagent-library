@@ -40,6 +40,9 @@ interface NativeHost {
   namesOf: Function
   resolveName: Function
   getProvider(name: string): {
+    /** 0.3 hosts declare this instead of prepareContinuable(). */
+    continuable?: boolean
+    /** Older hosts exposed a setup function; its presence meant the same capability. */
     prepareContinuable?: Function
     inheritsParentContext?: boolean
     capabilities: { depthLimit?: boolean, agentOptions?: boolean }
@@ -116,6 +119,11 @@ function depthLimit(host: NativeHost, roleLimit?: number): number {
   return Math.min(limit, roleLimit ?? limit)
 }
 
+/** 0.3 providers set continuable; older local providers exposed prepareContinuable(). */
+function supportsContinuableChildren(backend: { continuable?: boolean, prepareContinuable?: Function }): boolean {
+  return backend.continuable === true || typeof backend.prepareContinuable === 'function'
+}
+
 /** Availability knowable without a calling session, also used by the settings view. */
 export function roleUnavailable(ctx: Context, lib: DispatchLibrary, id: string, override?: ModelOverride): string | undefined {
   if (validateEntryId(id)) {
@@ -137,7 +145,7 @@ export function roleUnavailable(ctx: Context, lib: DispatchLibrary, id: string, 
   const transport = row.entry.subagentProvider ?? lib.subagentProvider
   const backend = host.getProvider(transport)
   if (!backend) return `subagent transport provider "${transport}" is not registered`
-  if (typeof backend.prepareContinuable !== 'function') return `Transport "${transport}" does not support continuable children.`
+  if (!supportsContinuableChildren(backend)) return `Transport "${transport}" does not support continuable children.`
   if (!backend.capabilities.depthLimit) return `Transport "${transport}" cannot enforce maxDepth.`
   if ((override || Object.keys(pickRoute(row.entry)).length) && !backend.capabilities.agentOptions) return `Transport "${transport}" does not support agentOptions for this role.`
   try {

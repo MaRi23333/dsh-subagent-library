@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/github/actions/workflow/status/MaRi23333/dsh-subagent-library/ci.yml?style=flat-square&label=CI" alt="CI" />
   <img src="https://img.shields.io/github/license/MaRi23333/dsh-subagent-library?style=flat-square" alt="License: Apache-2.0" />
-  <img src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5-4d6bfe?style=flat-square" alt="DeepSeek Harness 0.2.2-rc.5" />
+  <img src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5%20%2F%200.3.0--rc.2-4d6bfe?style=flat-square" alt="DeepSeek Harness 0.2.2-rc.5 / 0.3.0-rc.2" />
 </p>
 
 ## 子代理库
@@ -32,7 +32,7 @@
 
 每个角色单独保存为一个 YAML 文件，默认目录是 `~/.dsh/subagents/`。可以在设置页创建，也可以自行编辑文件，或请有目录写入权限的主会话帮你配置。保存后，下次查询和派遣就会用到新配置。桌面端与 Web 可以为同一角色分别配置模型。
 
-0.4.3 面向 DSH `0.2.2-rc.5`，需要宿主支持可按名称继续对话的原生子代理。从旧版升级请参阅[迁移指南](./MIGRATION.md)和[更新日志](./CHANGELOG.md)。
+0.4.4 面向 DSH `0.2.2-rc.5` 和 `0.3.0-rc.2`，需要宿主支持可按名称继续对话的原生子代理。从旧版升级请参阅[迁移指南](./MIGRATION.md)和[更新日志](./CHANGELOG.md)。
 
 ## 查看子代理的模型和思考等级
 

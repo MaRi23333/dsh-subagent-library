@@ -9,7 +9,7 @@
 <p align="center">
   <img src="https://img.shields.io/github/actions/workflow/status/MaRi23333/dsh-subagent-library/ci.yml?style=flat-square&label=CI" alt="CI" />
   <img src="https://img.shields.io/github/license/MaRi23333/dsh-subagent-library?style=flat-square" alt="License: Apache-2.0" />
-  <img src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5-4d6bfe?style=flat-square" alt="DeepSeek Harness 0.2.2-rc.5" />
+  <img src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5%20%2F%200.3.0--rc.2-4d6bfe?style=flat-square" alt="DeepSeek Harness 0.2.2-rc.5 / 0.3.0-rc.2" />
 </p>
 
 ## Subagent Library
@@ -32,7 +32,7 @@ In **Settings → Subagent Library → Role roster**, filter by role ID, descrip
 
 Each role has its own YAML file under `~/.dsh/subagents/` by default. Create roles in Settings, edit the files yourself, or ask a main agent with write access to that directory to configure one for you. Saved changes take effect on the next lookup or dispatch. Desktop and Web profiles can use different models for the same role.
 
-Version 0.4.3 targets DSH `0.2.2-rc.5` and requires native subagents that can be addressed by name for follow-up messages. To upgrade from an earlier version, see the [migration guide](./MIGRATION.md) and [changelog](./CHANGELOG.md).
+Version 0.4.4 targets DSH `0.2.2-rc.5` and `0.3.0-rc.2` and requires native subagents that can be addressed by name for follow-up messages. To upgrade from an earlier version, see the [migration guide](./MIGRATION.md) and [changelog](./CHANGELOG.md).
 
 ## See each subagent’s model and reasoning effort
 
