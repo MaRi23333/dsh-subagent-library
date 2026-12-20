@@ -170,17 +170,16 @@ function cleanId(value: unknown): string | undefined {
   return trimmed && !RESERVED_IDS.has(trimmed) ? trimmed : undefined
 }
 
-/** Read the same host-generation model catalogue used by native selectors. */
+type CatalogQuery = () => Promise<{ ok: boolean; value?: { groups?: unknown } }>
+
+/** DSH moved model discovery out of the session namespace in 0.3. */
 async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | undefined> {
   try {
-    // Cordis scopes each Remote namespace as its own service. Look it up as
-    // optional so older hosts can still open the editor and enter a route.
-    const session = ctx.get('remote.session') as {
-      modelCatalog?: () => Promise<{ ok: boolean; value?: { groups?: unknown } }>
-    } | undefined
-    if (typeof session?.modelCatalog !== 'function') return undefined
-    const result = await session.modelCatalog()
-    if (!result.ok || !Array.isArray(result.value?.groups)) return undefined
+    const models = ctx.get('remote.models') as { catalog?: CatalogQuery } | undefined
+    const result = typeof models?.catalog === 'function'
+      ? await models.catalog()
+      : await (ctx.get('remote.session') as { modelCatalog?: CatalogQuery } | undefined)?.modelCatalog?.()
+    if (!result?.ok || !Array.isArray(result.value?.groups)) return undefined
     const byGroup = new Map<string, { id: string; name: string; seen: Set<string>; models: ModelProvider['models'] }>()
     for (const candidate of result.value.groups) {
       if (typeof candidate !== 'object' || candidate === null) continue
@@ -324,9 +323,9 @@ export function apply(ctx: ClientContext): void {
     }
   }, 'subagent-library: model catalog invalidation')
 
-  ctx.inject(['remote.session'], () => {
-    notifyModels()
-  })
+  // Either namespace can become available after the settings editor mounts.
+  ctx.inject(['remote.models'], notifyModels)
+  ctx.inject(['remote.session'], notifyModels)
 
   // ── settings section card ──────────────────────────────────────────────────
   ctx.slots.inject('settings.section', () => ctx.slots.register({

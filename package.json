@@ -1,6 +1,6 @@
 {
   "name": "dsh-subagent-library",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Manage reusable roles and groups in DeepSeek Harness Settings and delegate one native subagent at a time.",
   "keywords": [
     "deepseek-harness",

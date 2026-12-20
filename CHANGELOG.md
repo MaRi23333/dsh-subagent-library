@@ -4,7 +4,10 @@
 
 This file documents user-facing changes. Format loosely follows [Keep a Changelog]; versions follow [SemVer].
 
-## [Unreleased]
+## [0.4.5] — 2026-12-20
+
+- 修复新版 DSH 中角色编辑页只显示手填框的问题。可再次从下拉列表搜索并选择默认模型。
+  - Restore the searchable default model picker in the role editor on newer DSH hosts.
 
 ## [0.4.4] — 2026-12-17
 
@@ -210,7 +213,7 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
-[Unreleased]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.4...HEAD
+[0.4.5]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.1...v0.4.2

@@ -76,8 +76,6 @@ assert.equal(svg.props.height, 20)
 assert.equal(svg.props.stroke, 'currentColor')
 assert.equal(icon.component({ size: 18, active: false }).props.width, 18)
 
-// Native routes can reject before the plugin sends JSON. Both settings actions
-// should give the owner the same explanation in that case.
 const { readView, readModels, subscribeModels, writeView } = section.spec.inject()
 assert.deepEqual(await readModels(), groups)
 let modelRefreshes = 0
@@ -110,9 +108,26 @@ assert.deepEqual(await readModels(), [
   { id: 'provider-a', name: 'Provider A', models: [{ id: 'm1', name: 'Model 1' }, { id: 'm2', name: 'Model 2' }] },
 ], 'catalog sanitization must reject prototype keys, trim IDs, and deduplicate groups/models')
 session.modelCatalog = async () => ({ ok: false })
-assert.equal(await readModels(), undefined, 'catalog errors should leave manual entry available')
+assert.equal(await readModels(), undefined, 'legacy catalog errors should leave manual entry available')
+session.modelCatalog = async () => ({ ok: true, value: { groups } })
+const modernGroups = [{ id: 'modern', name: 'Modern', models: [{ id: 'new', name: 'New' }] }]
+const models = { catalog: async () => ({ ok: true, value: { groups: modernGroups } }) }
+const stopWatching = subscribeModels(() => { modelRefreshes++ })
+const modelsFiber = ctx.plugin(ctx => { ctx.provide('remote.models', models) })
+await modelsFiber
+assert.equal(modelRefreshes, 6, 'a late DSH models service must refresh the open editor')
+assert.deepEqual(await readModels(), modernGroups, 'prefer the current host model catalog')
+models.catalog = async () => ({ ok: false })
+assert.equal(await readModels(), undefined, 'a failed current catalog must not substitute a legacy one')
+models.catalog = async () => ({ ok: true, value: { groups: modernGroups } })
 await sessionFiber.dispose()
+assert.deepEqual(await readModels(), modernGroups, 'the new catalog works without the old session service')
+stopWatching()
+await modelsFiber.dispose()
 assert.equal(await readModels(), undefined, 'older hosts can omit the catalog namespace')
+
+// Native routes can reject before the plugin sends JSON. Both settings actions
+// should give the owner the same explanation in that case.
 const previousFetch = globalThis.fetch
 try {
   for (const [status, message] of [
