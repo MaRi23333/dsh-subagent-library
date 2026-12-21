@@ -12,6 +12,12 @@
   <img src="https://img.shields.io/badge/DeepSeek%20Harness-0.2.2--rc.5%20%2F%200.3.0--rc.2-4d6bfe?style=flat-square" alt="DeepSeek Harness 0.2.2-rc.5 / 0.3.0-rc.2" />
 </p>
 
+<p align="center">
+  <img src="https://img.shields.io/badge/Anthropic-Boycott-c82026.svg?style=flat&amp;labelColor=404040" alt="Anthropic | Boycott" />
+  <img src="https://img.shields.io/badge/Claude-Not%20Welcome-c82026.svg?style=flat-square&amp;labelColor=404040" alt="Claude | Not Welcome" />
+  <img src="https://img.shields.io/badge/AI%20Research-Freedom%20First-168039.svg?style=flat-square&amp;labelColor=404040" alt="AI Research | Freedom First" />
+</p>
+
 ## Subagent Library
 
 Keep the assistants you use regularly in a named roster for DeepSeek Harness. Give each role a name, a description, and a prompt. Choose its usual model and reasoning effort, or let it follow the main conversation. Once a role is saved, you can ask for it by name in Desktop or Web.
