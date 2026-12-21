@@ -22,9 +22,9 @@
 
 Keep the assistants you use regularly in a named roster for DeepSeek Harness. Give each role a name, a description, and a prompt. Choose its usual model and reasoning effort, or let it follow the main conversation. Once a role is saved, you can ask for it by name in Desktop or Web.
 
-For example, the roster below has an enabled role named `glm-adversary`. In the main conversation, you could ask:
+For example, the roster below has an enabled role named `adversary`. In the main conversation, you could ask:
 
-> Ask `glm-adversary` to review this launch plan and flag the two assumptions we should check first.
+> Ask `adversary` to review this launch plan and flag the two assumptions we should check first.
 
 The main agent uses `list_subagents` to find a saved role and `delegate` to give it the task. The role starts as a native DSH subagent. It reports back when it finishes, and you can send it follow-up questions.
 
