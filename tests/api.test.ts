@@ -70,6 +70,77 @@ for (const { name, status, connection, peer } of deniedAdmissions) {
   })
 }
 
+test('0.4 non-owner share-viewer peer gets 403 on GET and POST with zero roster reads, writes or locks', async t => {
+  const files = { '/roster/reader.yaml': 'description: fixture role\n' }
+  const user = { entries: { legacy: { description: 'fixture legacy role' } } }
+  const host = makeHost({
+    rosterFiles: files,
+    user,
+    connection: { admit: () => ({ peer: ownerPeer }) },
+  })
+  const fsCalls = (['readdir', 'readFile', 'mkdir', 'writeFile', 'rename', 'unlink'] as const)
+    .map(op => t.mock.method(host.fs, op))
+  const describe = t.mock.method(host.settings, 'describe')
+  const mutate = t.mock.method(host.settings, 'mutate')
+  const onReadConfig = t.mock.fn()
+  const onReadBody = t.mock.fn()
+  host.servicesRead.length = 0
+
+  const shareViewer = { principal: { kind: 'share-viewer' } }
+  const get = await dispatch(host.web, API_PATH, { peer: shareViewer })
+  const post = await dispatch(host.web, API_PATH, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ op: 'clear-legacy' }),
+    onReadBody,
+    peer: shareViewer,
+  })
+  assert.equal(get.status, 403, get.body)
+  assert.equal(jsonBody(get)['error'], 'forbidden')
+  assert.equal(post.status, 403, post.body)
+  assert.equal(jsonBody(post)['error'], 'forbidden')
+  for (const call of [...fsCalls, describe, mutate, onReadConfig, onReadBody]) assert.equal(call.mock.callCount(), 0)
+  assert.deepEqual(host.servicesRead, [], 'an explicit peer must not consult the legacy connection service')
+  assert.deepEqual(host.fs.files(), files)
+  assert.deepEqual(host.settings.userSection(), user)
+})
+
+test('0.4 aborted peer signal returns 401 before any roster access', async t => {
+  const host = makeHost({
+    baseEntries: { 'good-entry': { ...ENTRY } },
+    connection: { admit: () => ({ peer: ownerPeer }) },
+  })
+  const controller = new AbortController()
+  controller.abort()
+  const peer = { principal: { kind: 'owner' }, signal: controller.signal }
+  const fsCalls = (['readdir', 'readFile', 'mkdir', 'writeFile', 'rename', 'unlink'] as const)
+    .map(op => t.mock.method(host.fs, op))
+  const onReadBody = t.mock.fn()
+  host.servicesRead.length = 0
+
+  const get = await dispatch(host.web, API_PATH, { peer })
+  const post = await dispatch(host.web, API_PATH, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ op: 'clear-legacy' }),
+    onReadBody,
+    peer,
+  })
+  for (const response of [get, post]) {
+    assert.equal(response.status, 401, response.body)
+    assert.equal(jsonBody(response)['error'], 'unauthorized')
+  }
+  for (const call of [...fsCalls, onReadBody]) assert.equal(call.mock.callCount(), 0)
+  assert.deepEqual(host.servicesRead, [])
+})
+
+test('0.4 owner peer without signal remains accepted', async () => {
+  const host = hostWith()
+  const res = await dispatch(host.web, API_PATH, { peer: { principal: { kind: 'owner' } } })
+  assert.equal(res.status, 200, res.body)
+  assert.equal(jsonBody(res)['ok'], true)
+})
+
 test('settings admission precedes method and content-type checks', async () => {
   const host = makeHost({ connection: { admit: () => ({ rejection: 401 }) } })
   for (const method of ['PUT', 'POST']) {

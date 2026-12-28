@@ -16,7 +16,7 @@ import { kFsPort, type FsPort } from '../src/roster.ts'
 
 interface RoutePeer {
   principal: { kind: string }
-  signal: AbortSignal
+  signal?: AbortSignal
 }
 
 export const ownerPeer: RoutePeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
@@ -256,6 +256,7 @@ export interface HostOptions extends SettingsOptions {
   legacyContinuable?: boolean
   teams?: boolean
   sessionProjections?: { stateOf?: (session: unknown, key: string) => unknown }
+  subagentModelSelection?: { allowedRoutes?: unknown, defaultRoute?: unknown }
   routeCheck?: (config: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>
   lifecycle?: Pick<Context, 'effect' | 'on'>
   beforeStartActivation?: (request: Record<string, unknown>, childId: string) => void | Promise<void>
@@ -469,6 +470,7 @@ export function makeHost(options: HostOptions = {}): MockHost {
         }
       }
       if (name === 'sessionProjections') return options.sessionProjections
+      if (name === 'subagentModelSelection') return options.subagentModelSelection
       if (name === 'llm') return {
         ...(options.llmProviders === undefined ? {} : { listProviders: () => options.llmProviders!.map(id => ({ id, name: id })) }),
         resolveCallConfig: options.routeCheck ?? (async () => ({})),

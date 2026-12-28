@@ -126,6 +126,45 @@ stopWatching()
 await modelsFiber.dispose()
 assert.equal(await readModels(), undefined, 'older hosts can omit the catalog namespace')
 
+// Canonical DSH 0.4 colon keys (`remote:models` / `remote:session`) on a
+// Cordis that does not normalize dot keys to colon keys. Each late mount must
+// still notify exactly once, and a failing model catalog must not fall back.
+const colonGroups = [{ id: 'colon-provider', name: 'Colon Provider', models: [{ id: 'colon-model', name: 'Colon Model' }] }]
+const sessionGroups = [{ id: 'legacy-session', name: 'Legacy Session', models: [{ id: 'legacy-model', name: 'Legacy Model' }] }]
+const colonModels = { catalog: async () => ({ ok: true, value: { groups: colonGroups } }) }
+const colonSession = { modelCatalog: async () => ({ ok: true, value: { groups: sessionGroups } }) }
+const stopColonWatching = subscribeModels(() => { modelRefreshes++ })
+const colonModelsFiber = ctx.plugin(ctx => { ctx.provide('remote:models', colonModels) })
+await colonModelsFiber
+assert.equal(modelRefreshes, 7, 'a late remote:models colon service must refresh the open editor exactly once')
+assert.deepEqual(await readModels(), colonGroups, 'canonical remote:models is read through ctx.get("remote:models")')
+
+const colonSessionFiber = ctx.plugin(ctx => { ctx.provide('remote:session', colonSession) })
+await colonSessionFiber
+assert.equal(modelRefreshes, 8, 'a late remote:session colon service must refresh exactly once')
+colonModels.catalog = async () => ({ ok: false })
+assert.equal(await readModels(), undefined, 'a failed canonical models catalog must not fall back to remote:session')
+colonModels.catalog = async () => ({ ok: true, value: { groups: colonGroups } })
+assert.deepEqual(await readModels(), colonGroups, 'canonical remote:models wins over remote:session')
+await colonModelsFiber.dispose()
+assert.deepEqual(await readModels(), sessionGroups, 'canonical remote:session is the fallback when no models catalog exists')
+await colonSessionFiber.dispose()
+assert.equal(await readModels(), undefined)
+stopColonWatching()
+
+// Legacy dot keys still work when a host registers only those names.
+const dotSession = { modelCatalog: async () => ({ ok: true, value: { groups: sessionGroups } }) }
+const stopDotWatching = subscribeModels(() => { modelRefreshes++ })
+const dotSessionFiber = ctx.plugin(ctx => { ctx.provide('remote.session', dotSession) })
+await dotSessionFiber
+assert.equal(modelRefreshes, 9, 'a late remote.session dot service must refresh the open editor exactly once')
+assert.deepEqual(await readModels(), sessionGroups, 'legacy remote.session fallback still works')
+dotSession.modelCatalog = async () => ({ ok: false })
+assert.equal(await readModels(), undefined, 'a failed legacy session catalog stays unavailable')
+await dotSessionFiber.dispose()
+assert.equal(await readModels(), undefined)
+stopDotWatching()
+
 // Native routes can reject before the plugin sends JSON. Both settings actions
 // should give the owner the same explanation in that case.
 const previousFetch = globalThis.fetch

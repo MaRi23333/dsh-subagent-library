@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http'
 
 export interface SettingsPeer {
   readonly principal: { readonly kind: string }
+  readonly signal?: AbortSignal
 }
 
 interface LegacyConnection {
@@ -21,6 +22,7 @@ export function settingsAccessStatus(ctx: Context, req: IncomingMessage, peer?: 
       }
       peer = admission.peer
     }
+    if (peer?.signal?.aborted) return 401
     const kind = peer?.principal?.kind
     if (typeof kind !== 'string' || !kind) return 503
     return kind === 'owner' ? 200 : 403

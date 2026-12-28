@@ -172,13 +172,35 @@ function cleanId(value: unknown): string | undefined {
 
 type CatalogQuery = () => Promise<{ ok: boolean; value?: { groups?: unknown } }>
 
-/** DSH moved model discovery out of the session namespace in 0.3. */
+/** DSH moved model discovery out of the session namespace in 0.3.
+ *  DSH 0.4 canonicalizes associated service keys to `remote:models` /
+ *  `remote:session`; older Cordis keeps the dot names. */
 async function readModelCatalog(ctx: ClientContext): Promise<ModelProvider[] | undefined> {
   try {
-    const models = ctx.get('remote.models') as { catalog?: CatalogQuery } | undefined
-    const result = typeof models?.catalog === 'function'
-      ? await models.catalog()
-      : await (ctx.get('remote.session') as { modelCatalog?: CatalogQuery } | undefined)?.modelCatalog?.()
+    let models: { catalog?: CatalogQuery } | undefined
+    for (const name of ['remote:models', 'remote.models']) {
+      const candidate = ctx.get(name) as { catalog?: CatalogQuery } | undefined
+      if (typeof candidate?.catalog === 'function') {
+        models = candidate
+        break
+      }
+    }
+    let result: { ok: boolean; value?: { groups?: unknown } } | undefined
+    if (models !== undefined) {
+      // A callable models.catalog is authoritative: never substitute the legacy
+      // session catalog when it fails or returns invalid data.
+      result = await models.catalog!()
+    } else {
+      let session: { modelCatalog?: CatalogQuery } | undefined
+      for (const name of ['remote:session', 'remote.session']) {
+        const candidate = ctx.get(name) as { modelCatalog?: CatalogQuery } | undefined
+        if (typeof candidate?.modelCatalog === 'function') {
+          session = candidate
+          break
+        }
+      }
+      result = await session?.modelCatalog?.()
+    }
     if (!result?.ok || !Array.isArray(result.value?.groups)) return undefined
     const byGroup = new Map<string, { id: string; name: string; seen: Set<string>; models: ModelProvider['models'] }>()
     for (const candidate of result.value.groups) {
@@ -324,8 +346,23 @@ export function apply(ctx: ClientContext): void {
   }, 'subagent-library: model catalog invalidation')
 
   // Either namespace can become available after the settings editor mounts.
-  ctx.inject(['remote.models'], notifyModels)
-  ctx.inject(['remote.session'], notifyModels)
+  // Cordis 4.3 normalizes dot keys to colon keys, so both aliases can fire for
+  // one mount; count active injections per slot and notify only on 0 -> 1.
+  const activeMounts = [0, 0]
+  const watchRemote = (names: readonly string[], slot: 0 | 1): void => {
+    for (const name of names) {
+      ctx.inject([name], (cctx) => {
+        const service = cctx.get(name)
+        if (service === undefined || service === null) return
+        if (activeMounts[slot]++ === 0) notifyModels()
+        cctx.effect(() => () => {
+          activeMounts[slot] = Math.max(0, activeMounts[slot] - 1)
+        }, `subagent-library: watch ${name}`)
+      })
+    }
+  }
+  watchRemote(['remote:models', 'remote.models'], 0)
+  watchRemote(['remote:session', 'remote.session'], 1)
 
   // ── settings section card ──────────────────────────────────────────────────
   ctx.slots.inject('settings.section', () => ctx.slots.register({

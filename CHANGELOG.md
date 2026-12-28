@@ -4,6 +4,17 @@
 
 This file documents user-facing changes. Format loosely follows [Keep a Changelog]; versions follow [SemVer].
 
+## [0.4.6] — 2026-12-28
+
+### 修复 / Fixed
+
+- 适配 DSH `0.4.0-rc.1` 的按次选模授权：改为读取官方 `subagentModelSelection` 的实时允许路由；关闭选模时仅允许主会话当前模型，设置无效或服务异常时拒绝显式覆盖且仍可使用角色默认模型；默认路由不授权显式覆盖，派遣预检前后都会复核实时设置。旧宿主仍回退到旧会话投影。
+  - Adapt per-dispatch model authorization to DSH `0.4.0-rc.1`: read the official live `subagentModelSelection` allowlist, limit overrides to the parent route when disabled, fail closed on invalid or broken settings while keeping role defaults usable, never treat `defaultRoute()` as authorization, and re-check live settings around preflight. Older hosts keep the legacy session-projection fallback.
+- 客户端按 DSH `0.4` 的冒号服务名 `remote:models` / `remote:session` 读取模型目录，并兼容旧版点号名称；延迟挂载只触发一次刷新，失败的模型目录不会回退到旧会话目录。移除客户端注入声明中已不存在的 `@deepseek-ai/dsh-client-runtime`。
+  - Read the model catalog from DSH `0.4` colon service keys `remote:models` / `remote:session` with legacy dot-name fallback, refresh once per late mount, and never fall back from a failing model catalog. Remove the removed `@deepseek-ai/dsh-client-runtime` from the client inject declaration.
+- 设置接口继续仅允许 DSH 所有者读写：`0.4` 的 `share-viewer` 等非所有者身份统一返回 `403`，已中止的对端信号返回 `401`，身份验证不可用时返回 `503`，且拒绝请求前不会读取或写入名册。
+  - Keep the settings API owner-only: DSH `0.4` non-owner peers such as `share-viewer` receive `403`, aborted peer signals receive `401`, and unavailable authentication returns `503`, all before any roster read, write or lock.
+
 ## [0.4.5] — 2026-12-20
 
 - 修复新版 DSH 中角色编辑页只显示手填框的问题。可再次从下拉列表搜索并选择默认模型。
@@ -213,6 +224,7 @@ This file documents user-facing changes. Format loosely follows [Keep a Changelo
 
 - 修复设置页保存 400（移除保存期工具名预检，委派期 `tools.restrict` 为准）；新条目卡补齐缺失字段。
 
+[0.4.6]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/MaRi23333/dsh-subagent-library/compare/v0.4.2...v0.4.3

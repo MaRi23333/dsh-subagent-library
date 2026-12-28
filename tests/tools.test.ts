@@ -1107,3 +1107,271 @@ test('prompt section order, toolSet visibility, runtime depth context, and deleg
   )
   assert.equal(unconfirmedHost.subagentDisposes.length, 1)
 })
+
+test('0.4 live subagentModelSelection authorizes allowed overrides and rejects unlisted routes', async () => {
+  let policyReads = 0
+  const host = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: {
+      allowedRoutes: () => {
+        policyReads++
+        return [parentRoute, alternateRoute]
+      },
+    },
+  })
+  const delegate = tool(host, 'delegate')
+  const withEffort = await delegate.execute({
+    library_id: 'author', prompt: 'task', ...alternateRoute, reasoning_effort: 'high',
+  }, EXEC)
+  assert.deepEqual(withEffort, {
+    kind: 'activation', library_id: 'author', name: 'agent-1', subagentId: 'child-1',
+    ...alternateRoute, reasoningEffort: 'high',
+  })
+  assert.equal(host.subagentStarts[0].request.label, 'author [alternate · high]')
+  const plain = await delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC)
+  assert.equal((plain as { provider: string }).provider, parentRoute.provider)
+  assert.equal((plain as { model: string }).model, parentRoute.model)
+  assert.equal(host.subagentStarts.length, 2)
+  assert.ok(policyReads >= 4, 'live settings are sampled for every explicit override validation')
+
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', provider: 'ghost', model: 'route' }, EXEC),
+    /not allowed.*list_subagent_models/i,
+  )
+  assert.equal(host.subagentStarts.length, 2)
+
+  const readsBeforeDefault = policyReads
+  const defaultReceipt = await delegate.execute({ library_id: 'author', prompt: 'task' }, EXEC)
+  assert.equal((defaultReceipt as { provider: string }).provider, parentRoute.provider)
+  assert.equal((defaultReceipt as { model: string }).model, parentRoute.model)
+  assert.equal(host.subagentStarts.length, 3)
+  assert.equal(policyReads, readsBeforeDefault, 'role default dispatch must not consult override policy')
+  assert.ok(!host.servicesRead.includes('sessionProjections'))
+})
+
+test('0.4 disabled subagent model selection limits overrides to parent.model.current()', async () => {
+  const host = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: { allowedRoutes: () => undefined, defaultRoute: () => alternateRoute },
+    sessionProjections: { stateOf: () => assert.fail('legacy projection must not be consulted') },
+  })
+  const delegate = tool(host, 'delegate')
+  const live = { provider: 'live-provider', model: 'live-model' }
+  const ctx = {
+    ...EXEC,
+    agent: { ...AGENT, model: { current: () => live }, session: { ...AGENT.session, requestHeader: () => undefined } },
+  }
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, ctx),
+    /model selection is disabled.*current parent model/i,
+  )
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...alternateRoute }, ctx),
+    /model selection is disabled.*current parent model/i,
+  )
+  assert.equal(host.subagentStarts.length, 0)
+  const receipt = await delegate.execute({
+    library_id: 'author', prompt: 'task', ...live, reasoning_effort: 'medium',
+  }, ctx)
+  assert.equal((receipt as { provider: string }).provider, live.provider)
+  assert.equal((receipt as { model: string }).model, live.model)
+  assert.equal((receipt as { reasoningEffort: string }).reasoningEffort, 'medium')
+  assert.equal(host.subagentStarts.length, 1)
+  assert.ok(!host.servicesRead.includes('sessionProjections'))
+})
+
+test('0.4 disabled subagent model selection falls back to requestHeader config and then parent options', async () => {
+  const host = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: { allowedRoutes: () => undefined },
+  })
+  const delegate = tool(host, 'delegate')
+  const headerRoute = { provider: 'header-provider', model: 'header-model', reasoningEffort: 'low' }
+  const headerCtx = {
+    ...EXEC,
+    agent: {
+      ...AGENT,
+      options: { provider: 'opt-provider', model: 'opt-model', reasoningEffort: 'high' },
+      session: { ...AGENT.session, requestHeader: () => ({ config: headerRoute }) },
+    },
+  }
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', provider: 'opt-provider', model: 'opt-model' }, headerCtx),
+    /current parent model/i,
+  )
+  assert.equal(host.subagentStarts.length, 0)
+  await delegate.execute({
+    library_id: 'author', prompt: 'task', provider: headerRoute.provider, model: headerRoute.model,
+  }, headerCtx)
+  assert.equal(host.subagentStarts.length, 1)
+
+  const optionsCtx = {
+    ...EXEC,
+    agent: {
+      ...AGENT,
+      options: { provider: 'opt-provider', model: 'opt-model', reasoningEffort: 'high' },
+      session: { ...AGENT.session },
+    },
+  }
+  await assert.rejects(
+    () => delegate.execute({
+      library_id: 'author', prompt: 'task', provider: headerRoute.provider, model: headerRoute.model,
+    }, optionsCtx),
+    /current parent model/i,
+  )
+  assert.equal(host.subagentStarts.length, 1)
+  const fallback = await delegate.execute({
+    library_id: 'author', prompt: 'task', provider: 'opt-provider', model: 'opt-model',
+  }, optionsCtx)
+  assert.equal((fallback as { provider: string }).provider, 'opt-provider')
+  assert.equal((fallback as { model: string }).model, 'opt-model')
+  assert.equal(host.subagentStarts.length, 2)
+})
+
+test('0.4 live setting changes and mid-preflight revocation block startup in the same session', async () => {
+  let allowed: unknown = [alternateRoute]
+  const validation = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let hold = false
+  const host = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: { allowedRoutes: () => allowed },
+    routeCheck: async () => {
+      if (!hold) return
+      hold = false
+      validation.resolve()
+      await release.promise
+    },
+  })
+  const delegate = tool(host, 'delegate')
+  const args = { library_id: 'author', prompt: 'task', ...alternateRoute }
+  await delegate.execute(args, EXEC)
+  assert.equal(host.subagentStarts.length, 1)
+
+  hold = true
+  const pending = delegate.execute(args, EXEC)
+  await Promise.race([validation.promise, pending])
+  allowed = [parentRoute]
+  release.resolve()
+  await assert.rejects(pending, /not allowed.*list_subagent_models/i)
+  assert.equal(host.subagentStarts.length, 1, 'revoked override must not start a child')
+})
+
+test('0.4 throwing allowedRoutes fails closed for explicit overrides but leaves role defaults usable', async () => {
+  for (const message of [
+    'enabled subagent model selection requires at least one allowed model',
+    'subagent model selection requires non-empty provider and model ids',
+  ]) {
+    const host = makeHost({
+      rosterFiles: groupFiles,
+      subagentProviders: ['spawn'],
+      subagentModelSelection: {
+        allowedRoutes: () => {
+          throw Object.assign(new Error(message), { code: 'INVALID_MODEL_SELECTION_SETTINGS' })
+        },
+      },
+      sessionProjections: { stateOf: () => assert.fail('legacy projection must not be consulted') },
+      routeCheck: async () => assert.fail('denied override must not reach the adapter'),
+    })
+    const delegate = tool(host, 'delegate')
+    await assert.rejects(
+      () => delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC),
+      new RegExp(`model-selection.*${message}.*saved model`, 'i'),
+    )
+    assert.equal(host.subagentStarts.length, 0)
+    const receipt = await delegate.execute({ library_id: 'author', prompt: 'task' }, EXEC)
+    assert.equal((receipt as { provider: string }).provider, parentRoute.provider)
+    assert.equal(host.subagentStarts.length, 1)
+    assert.ok(!host.servicesRead.includes('sessionProjections'))
+  }
+})
+
+test('0.4 broken subagentModelSelection services fail closed without legacy fallback', async () => {
+  const services: Array<Record<string, unknown>> = [
+    {},
+    { allowedRoutes: null },
+    { allowedRoutes: () => [] },
+    { allowedRoutes: () => [parentRoute, parentRoute] },
+    { allowedRoutes: () => [{ provider: 'only-provider' }] },
+    { allowedRoutes: () => [{ ...parentRoute, extra: true }] },
+    { allowedRoutes: () => [{ provider: '   ', model: 'm' }] },
+    { allowedRoutes: () => ({ allowedModels: [parentRoute] }) },
+    { allowedRoutes: () => null },
+    { allowedRoutes: () => 'not-an-array' },
+  ]
+  for (const service of services) {
+    const host = makeHost({
+      rosterFiles: groupFiles,
+      subagentProviders: ['spawn'],
+      subagentModelSelection: service,
+      sessionProjections: { stateOf: () => [parentRoute] },
+      routeCheck: async () => assert.fail('broken policy override must not reach the adapter'),
+    })
+    await assert.rejects(
+      () => tool(host, 'delegate').execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC),
+      /policy|authorization|model selection/i,
+    )
+    assert.equal(host.subagentStarts.length, 0)
+    assert.ok(!host.servicesRead.includes('sessionProjections'), 'must not fall through to the legacy projection')
+  }
+})
+
+test('0.4 defaultRoute never authorizes an explicit override', async () => {
+  const disabledHost = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: { allowedRoutes: () => undefined, defaultRoute: () => alternateRoute },
+  })
+  await assert.rejects(
+    () => tool(disabledHost, 'delegate').execute({ library_id: 'author', prompt: 'task', ...alternateRoute }, EXEC),
+    /model selection is disabled.*current parent model/i,
+  )
+  assert.equal(disabledHost.subagentStarts.length, 0)
+
+  const listHost = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    subagentModelSelection: { allowedRoutes: () => [parentRoute], defaultRoute: () => alternateRoute },
+  })
+  const delegate = tool(listHost, 'delegate')
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...alternateRoute }, EXEC),
+    /not allowed.*list_subagent_models/i,
+  )
+  assert.equal(listHost.subagentStarts.length, 0)
+  await delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC)
+  assert.equal(listHost.subagentStarts.length, 1)
+})
+
+test('legacy session projection policy still applies when subagentModelSelection is absent', async () => {
+  let policy: unknown = null
+  const host = makeHost({
+    rosterFiles: groupFiles,
+    subagentProviders: ['spawn'],
+    sessionProjections: { stateOf: () => policy },
+  })
+  const delegate = tool(host, 'delegate')
+  await delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC)
+  assert.equal(host.subagentStarts.length, 1)
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...alternateRoute }, EXEC),
+    /current parent model/i,
+  )
+  policy = [alternateRoute]
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC),
+    /not allowed/i,
+  )
+  await delegate.execute({ library_id: 'author', prompt: 'task', ...alternateRoute }, EXEC)
+  assert.equal(host.subagentStarts.length, 2)
+  policy = undefined
+  await assert.rejects(
+    () => delegate.execute({ library_id: 'author', prompt: 'task', ...parentRoute }, EXEC),
+    /policy|authorization|model selection/i,
+  )
+  assert.equal(host.subagentStarts.length, 2)
+})

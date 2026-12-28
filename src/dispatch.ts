@@ -23,6 +23,7 @@ export interface DispatchLibrary {
 interface Parent {
   id?: string
   options?: RouteFields & { subagentDepth?: number }
+  model?: { current?(): Partial<RouteFields> | undefined }
   session?: {
     requestHeader?(): { config?: RouteFields, adapterDefaults?: { reasoningEffort?: boolean } } | undefined
     header?: { delegationDepth?: number }
