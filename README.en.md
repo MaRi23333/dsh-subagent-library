@@ -38,7 +38,7 @@ In **Settings → Subagent Library → Role roster**, filter by role ID, descrip
 
 Each role has its own YAML file under `~/.dsh/subagents/` by default. Create roles in Settings, edit the files yourself, or ask a main agent with write access to that directory to configure one for you. Saved changes take effect on the next lookup or dispatch. Desktop and Web profiles can use different models for the same role.
 
-Version 0.4.5 requires native subagents that can be addressed by name for follow-up messages. The default model picker supports DSH `0.3.0-rc.4` and the older model catalog. Per-dispatch model overrides may be unavailable on DSH 0.3; use the saved role default. To upgrade from an earlier version, see the [migration guide](./MIGRATION.md) and [changelog](./CHANGELOG.md).
+Version 0.4.6 requires native subagents that can be addressed by name for follow-up messages. On DSH 0.4.0-rc.1, explicit per-dispatch overrides follow the host’s current allowed routes. Per-dispatch model overrides may be unavailable on DSH 0.3; use the saved role default. To upgrade from an earlier version, see the [migration guide](./MIGRATION.md) and [changelog](./CHANGELOG.md).
 
 ## See each subagent’s model and reasoning effort
 
@@ -134,7 +134,7 @@ Suppose `text-helper` usually follows the main model, but you want a second take
 
 In the DSH sidebar, open **Plugins → built-in Subagent configuration → Model selection**. Enable agent model selection, select the allowed models, save, and start a new session. The main agent can call `list_subagent_models` to see the choices, pass `provider` and `model` to `delegate`, and optionally set `reasoning_effort`.
 
-In a session without a recorded allowlist, an explicit selection is limited to the current parent provider and model. On a host that cannot read authorization, dispatch with the saved role settings remains available. Agent Teams is optional.
+When per-dispatch model selection is disabled on DSH 0.4.0-rc.1, explicit selection is limited to the current parent provider and model. Older hosts keep their session policy. If per-dispatch authorization cannot be read, dispatch with the saved role settings remains available. Agent Teams is optional.
 
 ## Groups and slots
 
